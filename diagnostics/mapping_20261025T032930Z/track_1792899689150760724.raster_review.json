@@ -1,0 +1,10 @@
+{
+  "resolution_m": 0.025,
+  "free_area_m2": 48.04312500000001,
+  "largest_free_component_fraction": 0.9946012046468667,
+  "significant_enclosed_nonfree_areas_m2": [
+    13.753125000000002
+  ],
+  "closed_loop_raster_candidate": true,
+  "limitations": "Raster and visual review only; no ordered corridor or footprint proof yet."
+}

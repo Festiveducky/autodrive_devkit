@@ -1,0 +1,176 @@
+"""Closed-track topology, coordinate frames, full footprint, and nonlinear QP gates."""
+
+import json
+import math
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+from autodrive_roboracer.minimum_curvature import linearization, optimize_line, path_from_offsets
+from autodrive_roboracer.track_geometry import (
+    PlanningConfig, PeriodicPath, TrackMap, extract_corridor, self_intersects, validate_path,
+    load_validated_path,
+)
+from autodrive_roboracer.track_planning import generate
+
+
+def ring(inner=2., outer=4., resolution=.05, origin=(0., 0., 0.)):
+    y, x = np.mgrid[:200, :200]
+    radius = np.hypot((x+.5)*resolution-5, (y+.5)*resolution-5)
+    return TrackMap((radius > inner) & (radius < outer), resolution, origin)
+
+
+def circle(radius=3., count=64):
+    theta = np.linspace(0, -2*math.pi, count, endpoint=False)
+    return PeriodicPath(np.column_stack((5+radius*np.cos(theta), 5+radius*np.sin(theta))))
+
+
+class MapTests(unittest.TestCase):
+    def test_unknown_palette_is_blocked_even_with_bad_yaml_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            Image.fromarray(np.array([[0, 205, 254]]*3, dtype=np.uint8)).save(root/'map.pgm')
+            (root/'map.yaml').write_text(
+                'image: map.pgm\nresolution: 0.1\n'
+                'origin: [1,2,0.7]\nnegate: 0\n'
+                'free_thresh: 0.25\noccupied_thresh: 0.65\n')
+            grid = TrackMap.load(root/'map.yaml')
+            self.assertFalse(grid.free[:, :2].any())
+            self.assertTrue(grid.free[:, 2].all())
+            cells = np.array([[0, 2], [1, 1], [2, 0]])
+            np.testing.assert_allclose(grid.cells(grid.world(cells)), cells[:, ::-1], atol=1e-10)
+            self.assertFalse(grid.is_free(np.array([[100., 100.]]))[0])
+
+    def test_nonbinary_mask_is_not_silently_free(self):
+        with self.assertRaises(ValueError):
+            TrackMap(np.full((10, 10), np.nan), .05)
+        with self.assertRaises(ValueError):
+            TrackMap(np.ones((10, 10)), .05, origin=[0, 0])
+
+    def test_loop_order_and_rotated_origin(self):
+        config = PlanningConfig(sample_spacing=.3)
+        base = extract_corridor(ring(), config)
+        angle = .7
+        moved = extract_corridor(ring(origin=(2., -1., angle)), config)
+        rotate = np.array([[math.cos(angle), -math.sin(angle)],
+                           [math.sin(angle), math.cos(angle)]])
+        np.testing.assert_allclose(moved.reference.points,
+                                   base.reference.points@rotate.T+[2, -1], atol=1e-6)
+        p = base.reference.points
+        area = np.sum(p[:, 0]*np.roll(p[:, 1], -1)-p[:, 1]*np.roll(p[:, 0], -1))
+        self.assertLess(area, 0)
+        self.assertGreater(np.min(base.left_width+base.right_width), 1.8)
+
+    def test_open_track_is_rejected(self):
+        grid = ring()
+        grid.free[100:, 98:103] = False
+        with self.assertRaisesRegex(ValueError, 'infield|disconnected'):
+            extract_corridor(TrackMap(grid.free, .05), PlanningConfig())
+
+    def test_two_infields_are_rejected(self):
+        free = np.ones((200, 200), dtype=bool)
+        free[:4, :] = free[-4:, :] = False
+        free[:, :4] = free[:, -4:] = False
+        free[30:70, 30:70] = False
+        free[110:160, 110:160] = False
+        with self.assertRaisesRegex(ValueError, 'infield'):
+            extract_corridor(TrackMap(free, .05), PlanningConfig())
+
+    def test_unknown_patch_under_body_is_not_hidden_by_free_center(self):
+        grid = ring()
+        cells = np.rint(grid.cells(np.array([[8.14, 4.6]]))).astype(int)[0]
+        grid.free[cells[1]-1:cells[1]+2, cells[0]-1:cells[0]+2] = False
+        grid = TrackMap(grid.free, .05)
+        path = circle()
+        self.assertTrue(grid.is_free(path.points).all())
+        self.assertFalse(validate_path(grid, path, PlanningConfig())['valid'])
+
+
+class OptimizationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.config = PlanningConfig(sample_spacing=.3, validation_spacing=.04,
+                                    footprint_spacing=.04, max_iterations=10)
+        cls.grid = ring()
+        cls.corridor = extract_corridor(cls.grid, cls.config)
+
+    def test_curvature_jacobian_matches_finite_difference(self):
+        corridor = self.corridor
+        alpha = np.sin(np.arange(len(corridor.reference.points)))*.01
+        t = np.linspace(0, corridor.reference.period, 37, endpoint=False)
+        _, jacobian, *_ = linearization(corridor, alpha, t)
+        for index in (0, 9, len(alpha)-1):
+            offset = np.zeros_like(alpha)
+            offset[index] = 1e-6
+            plus = path_from_offsets(corridor, alpha+offset).evaluate(t)[2]
+            minus = path_from_offsets(corridor, alpha-offset).evaluate(t)[2]
+            np.testing.assert_allclose(jacobian[:, index], (plus-minus)/2e-6,
+                                       rtol=1e-4, atol=1e-5)
+
+    def test_optimization_improves_and_wraps_without_colliding(self):
+        path, _, report = optimize_line(self.grid, self.corridor, self.config)
+        self.assertTrue(report['optimized'], report)
+        self.assertGreater(report['improvement_fraction'], .05)
+        self.assertTrue(report['validation']['valid'])
+        self.assertEqual(report['validation']['seam_error'], 0)
+        for order in (0, 1, 2):
+            np.testing.assert_allclose(path.spline(0, order), path.spline(path.period, order),
+                                       atol=1e-10)
+
+    def test_failed_solver_returns_only_validated_fallback(self):
+        bad = SimpleNamespace(info=SimpleNamespace(status_val=3, status='infeasible'))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.solve.return_value = bad
+            path, _, report = optimize_line(self.grid, self.corridor, self.config)
+        self.assertFalse(report['optimized'])
+        self.assertTrue(report['fallback_used'])
+        self.assertTrue(report['validation']['valid'])
+        np.testing.assert_allclose(path.points, self.corridor.reference.points)
+
+    def test_solver_exception_preserves_conservative_route(self):
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.setup.side_effect = RuntimeError('synthetic solver failure')
+            _, _, report = optimize_line(self.grid, self.corridor, self.config)
+        self.assertTrue(report['fallback_used'])
+        self.assertTrue(report['validation']['valid'])
+
+    def test_too_narrow_map_cannot_advertise_valid_path(self):
+        grid = ring(inner=2.8, outer=3.2)
+        corridor = extract_corridor(grid, self.config)
+        with self.assertRaisesRegex(ValueError, 'unsafe|narrow'):
+            optimize_line(grid, corridor, self.config)
+
+    def test_self_crossing_segments_detected(self):
+        self.assertTrue(self_intersects(np.array([[0., 0.], [1., 1.], [0., 1.], [1., 0.]])))
+        self.assertFalse(self_intersects(circle().points))
+
+    def test_failure_leaves_no_stale_validated_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                generate(Path(tmp)/'missing.yaml', Path(tmp)/'out', self.config)
+            self.assertTrue((Path(tmp)/'out/failure.json').is_file())
+            self.assertFalse((Path(tmp)/'out/path.npz').exists())
+            report = json.loads((Path(tmp)/'out/failure.json').read_text())
+            self.assertFalse(report['valid'])
+            with self.assertRaisesRegex(ValueError, 'new or empty'):
+                generate(Path(tmp)/'missing.yaml', Path(tmp)/'out', self.config)
+
+    def test_loaded_path_rechecks_geometry_and_map_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, filename = circle(), Path(tmp)/'path.npz'
+            np.savez(filename, schema_version=1, frame='map', validated=True,
+                     map_sha256='synthetic', control_points=path.points, spline_knots=path.knots)
+            loaded = load_validated_path(filename, self.grid, self.config)
+            np.testing.assert_allclose(loaded.points, path.points)
+            other = TrackMap(self.grid.free, .05, source_hash='different map')
+            with self.assertRaisesRegex(ValueError, 'fingerprint'):
+                load_validated_path(filename, other, self.config)
+
+
+if __name__ == '__main__':
+    unittest.main()

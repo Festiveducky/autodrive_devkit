@@ -1,0 +1,20 @@
+mapping_controller:
+  ros__parameters:
+    target_speed: 1.5
+    max_throttle: 0.30
+    kp: 0.06
+    ki: 0.08
+    feedforward: 0.04
+    feedforward_offset: 0.008
+    throttle_rise_rate: 0.035
+    acceleration: 0.6
+    # Provisional coasting value, not active braking or measured friction.
+    coast_deceleration: 0.25
+    lateral_acceleration: 0.5
+    latency: 0.35
+    stop_margin: 0.45
+    wheelbase: 0.33
+    max_steering_angle: 0.52
+    speed_filter_time_constant: 0.15
+    require_slam: true
+    wall_clearance: 0.25

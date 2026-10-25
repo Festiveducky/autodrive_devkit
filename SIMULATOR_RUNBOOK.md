@@ -1,9 +1,210 @@
 # Simulator and diagnostics runbook
 
-Last updated: 2026-10-24. This is the reproducible testing reference for future sessions.
-Read `RACING_PROGRESS.md` for the current feature and acceptance gate. Features 1 and 2
-are implemented and live-tested. Later features remain unstarted. The existing numerical
-gap-controller behavior is retained.
+Last updated: 2026-10-25. This is the reproducible testing reference for future sessions.
+Read `RACING_PROGRESS.md` for current acceptance results. Features 3-5 now have one
+integrated mapping/localization launch; use the new workflow below for normal driving.
+Earlier Feature 1/2 commands are historical diagnostics/watchdog reproduction steps.
+The numerical gap steering is reused, while normal throttle uses measured-speed feedback.
+
+## Current workflow: Features 3-5 together
+
+All commands below run in the ROS Humble container unless marked PowerShell. Do not
+also run `bringup_headless.launch.py` or a separate wall-follow process: this launch
+already owns the bridge and controller. Actuator ownership is `/mapping_controller`.
+Startup is deliberately disabled until an explicit enable request. The compatibility
+`wall_follow.launch.py` now includes this complete launch; `wall_follow_node` delegates
+to the replacement controller. The archived driver is `legacy_gap_node` and is only
+selected by the Feature 2 reproduction launch.
+
+### Dependencies and building
+
+Verified in the live `roboracer-feature1-live` container: ROS Humble/Python 3.10,
+`robot_localization`, SciPy, SLAM Toolbox 2.6.10, and Nav2 map saver installed with apt.
+Fresh Dockerfiles include these dependencies. **TF packages must be >=0.25.24** on
+Humble: 0.25.23 froze SLAM during live tests. A GDB thread backtrace showed the
+`waitForTransform`/`testTransformableRequests` deadlock, explicitly fixed by
+[the upstream 0.25.24 changelog](https://github.com/ros2/geometry2/blob/humble/tf2_ros/CHANGELOG.rst).
+
+For an existing old `penn-challenge` image/container, verified install commands:
+
+```bash
+apt-get update
+apt-get install -y ros-humble-robot-localization python3-scipy \
+  ros-humble-slam-toolbox ros-humble-nav2-map-server \
+  ros-humble-tf2 ros-humble-tf2-ros ros-humble-tf2-py ros-humble-tf2-ros-py
+dpkg-query -W ros-humble-tf2-ros
+```
+
+The live agent uses an isolated container-local build to avoid writing generated build
+outputs into the Windows source tree. Verified recipe (repeat to copy new files):
+
+```bash
+source /opt/ros/humble/setup.bash
+mkdir -p /tmp/mapping_ws/src/autodrive_devkit
+tar -C /home/autodrive_devkit/src/autodrive_devkit \
+  --exclude=./diagnostics --exclude=./.git --exclude=__pycache__ -cf - . \
+  | tar --warning=no-timestamp -C /tmp/mapping_ws/src/autodrive_devkit -xf -
+cd /tmp/mapping_ws
+colcon build --packages-select autodrive_roboracer
+source /tmp/mapping_ws/install/setup.bash
+```
+
+Alternatively build the normal `/home/autodrive_devkit` workspace with colcon and source
+its `install/setup.bash`. Do not source an old install after the new overlay. All Python, entry-point, and launch/config changes require rebuilding for live tests. Plain Python test/replay commands can prepend mounted source to PYTHONPATH. However,
+ROS installed console entry points were observed loading the installed distribution
+copy despite that setting. **Rebuild after every Python edit before live `ros2 run`
+or `ros2 launch` tests**, not only after entry-point/config edits. Verify live parameters
+and diagnostic fields to establish which implementation is actually running:
+
+```bash
+export PYTHONPATH=/home/autodrive_devkit/src/autodrive_devkit:$PYTHONPATH
+```
+
+The mapping and odometry launches set BLAS/OpenMP thread counts to one. This avoids
+oversubscribing CPUs for tiny 3x3 ICP systems while Unity and SLAM are active. If running
+the odometry adapter directly, set `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` yourself.
+
+### Start, connect, arm, and stop
+
+1. Start Unity with `"AutoDRIVE Simulator.exe" -force-d3d11` (PowerShell uses `&` as
+   below). Reset it to the start and select Autonomous mode **before** starting a fresh
+   mapping session. A simulator Reset during mapping teleports the car and invalidates
+   the current SLAM session; stop/restart the complete stack afterward.
+2. Start exactly one mapping launch in a sourced terminal. Verified active mapping:
+
+```bash
+RUN=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/map_$(date -u +%Y%m%dT%H%M%SZ)
+ros2 launch autodrive_roboracer mapping.launch.py output_dir:="$RUN"
+```
+
+3. Press **Connect** in Unity if it shows Disconnected. Manual Connect was necessary in
+   earlier tests; later restarts sometimes reconnected automatically. Verify fresh
+   sensor status rather than assuming either behavior. Leave the car stationary until
+   `/local_odometry/status` and `/mapping_session/status` show `tracking_valid: true`.
+   Mapping normally begins while the car is stationary. `/map` must contain walls.
+
+```bash
+ros2 topic echo /local_odometry/status --once
+ros2 topic echo /mapping_session/status --once
+ros2 topic echo /mapping_controller/status --once
+```
+
+4. Arm only the integrated driver, then disarm to request coasting:
+
+```bash
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: true}'
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: false}'
+```
+
+Default straight target is 1.5 m/s, throttle cap 0.30, with upward slew limited to 0.035 normalized units/s. Corners and stopping distance
+lower the target. Speed settings are in `config/mapping_controller.yaml`. Zero throttle is a coast request. The
+independent socket watchdog still enforces 0.25 s command expiry and publisher ownership.
+The controller additionally gates on fresh LiDAR/filtered velocity/odometry health,
+timestamped SLAM TF, and scan-map agreement. Inspect `reason` in controller status if
+it stays stopped. Do not increase speed to compensate for recurring health failures.
+
+### Bounded test and synchronized recording
+
+Verified helper starts raw rosbag capture, checks stationary map health, enables for a
+bounded interval, disables, records five seconds of coast-down, and finalizes the bag:
+
+```bash
+python3 /home/autodrive_devkit/src/autodrive_devkit/scripts/validate_mapping.py \
+  "$RUN/drive" --seconds 40
+python3 /home/autodrive_devkit/src/autodrive_devkit/scripts/summarize_mapping.py \
+  "$RUN/drive/evaluation.jsonl"
+```
+
+It stops early for collision-count increase or estimated speed above 2.1 m/s for
+more than 0.3 s; use `--max-speed` to select a different explicit test ceiling. That is
+an independent test abort ceiling, not the controller's target or acceptance limit.
+GT odometry is subscribed **only by this evaluation helper**, not the live estimator,
+SLAM, or controller. Error summaries align the initial heading/position; they do not
+fit a whole-trajectory alignment that could hide drift. Compare full trajectory and
+map overlay before claiming a closed consistent lap. The preliminary response model
+uses only sensor-estimated speed, reports held-out error, and never alters tuning.
+
+Host-persistent output under the source bind mount includes `odometry_*.jsonl`,
+`control_*.jsonl`, `mapping_*.jsonl`, learned `encoder_calibration.json` when available,
+and helper subdirectories with `evaluation.jsonl`, `summary.json`, bag and console log.
+Partial/draft maps and failed runs remain useful evidence; do not delete them to make
+a later run look clean. Bags exclude the camera to reduce load. Manual equivalent:
+
+```bash
+ros2 bag record -o "$RUN/bag" /autodrive/roboracer_1/lidar \
+  /autodrive/roboracer_1/imu /autodrive/roboracer_1/left_encoder \
+  /autodrive/roboracer_1/right_encoder /autodrive/roboracer_1/throttle \
+  /autodrive/roboracer_1/steering /autodrive/roboracer_1/collision_count \
+  /autodrive/roboracer_1/lap_count /local_odometry/filtered /local_odometry/status \
+  /mapping_controller/status /mapping_session/status /map /pose /tf /tf_static
+```
+
+Optional ground-truth evaluation adds `/autodrive/roboracer_1/odom`. Stop rosbag with
+Ctrl+C and verify `metadata.yaml` and a readable `.db3` before removing a container.
+
+### Save the graph and occupancy map
+
+Disable first, wait for the actual car to stop, then request a save:
+
+```bash
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: false}'
+ros2 service call /mapping_session/save std_srvs/srv/Trigger '{}'
+ros2 topic echo /mapping_session/status --once
+```
+
+The request returns immediately. Wait for `save_status: saved draft: <prefix>`; a
+failure is explicit. Verify `<prefix>.posegraph`, `.data`, `.yaml`, `.pgm`, and
+`.manifest.json`. Occupancy alone cannot restore SLAM Toolbox graph localization.
+All saves are drafts with `map_reviewed_complete: false`; saving does not approve an
+incomplete loop. The return-to-start candidate is a heuristic requiring >15 m motion,
+position near start, and similar heading; manually review closed topology/seam and
+the recorded trajectory before moving to Feature 6.
+
+### Reload and localize
+
+Stop the mapping launch, reset Unity to the same start pose, then run this alternative
+launch using the exact saved prefix (without extension):
+
+```bash
+ros2 launch autodrive_roboracer mapping.launch.py mode:=localization \
+  map_file:=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/SESSION/track_PREFIX \
+  output_dir:=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/localization_SESSION
+```
+
+It validates graph files before starting the bridge, starts disabled, and uses the
+map pose [0,0,0] as the initial region. Reconnect Unity. Confirm `/map`, valid scan-map
+agreement, and one `map -> odom -> roboracer_1` chain before arming. For a different
+known starting location use the standard `/initialpose` PoseWithCovarianceStamped API
+(RViz 2D Pose Estimate); do not seed from simulator GT. Require successful stationary
+and short-motion relocalization evidence on the saved graph. A draft graph can test
+the persistence mechanism, but cannot satisfy completed-track acceptance.
+
+### Shutdown and troubleshooting
+
+Disarm, wait for measured speed below 0.05 m/s, stop recorders, then Ctrl+C the launch
+in its owning terminal. Verify no duplicate bridge, EKF, adapter, controller or SLAM
+process remains before starting another stack. SIGINT sent to a background launch in
+this environment did not always reap every child, producing duplicate TF/measurement
+publishers. For the dedicated agent-owned container, `docker restart roboracer-feature1-live`
+(PowerShell) cleanly clears its process tree while preserving its filesystem and host
+recordings. Restarting is not the same as removing/recreating it: apt packages and
+`/tmp` builds are lost on removal. Never restart unrelated user containers.
+
+If ROS CLI discovery hangs after a timed-out command, `ros2 daemon stop` followed by
+`ros2 daemon start` cleared a stale daemon during these tests. Check actual process
+count and live telemetry too. A process existing, a connected socket, or a fresh TF
+alone does not prove autonomous mapping works.
+
+Automated checks, verified pattern:
+
+```bash
+source /opt/ros/humble/setup.bash
+export PYTHONPATH=/home/autodrive_devkit/src/autodrive_devkit:$PYTHONPATH
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python3 -m unittest discover -s /home/autodrive_devkit/src/autodrive_devkit/test -p 'test_*.py' -q
+```
+
+The next section preserves the original simulator setup and earlier feature procedures.
 
 ## Main workflow: user's Windows simulator and penn-challenge container
 
@@ -507,3 +708,197 @@ stopped. No command publishers remain, and permitted output is zero. Check `dock
 and `/command_status` to refresh this state in the next session. This container name is
 historical; it now hosts the Feature 2 bridge. Normal `penn-challenge` setup instructions
 above remain the preferred reproducible workflow.
+
+
+## Current simple mapping driver
+
+The user requested reusing the original follow-the-gap steering and minimizing tuning.
+The experimental steering-arc planner was removed. Edit `target_speed` (currently
+1.5 m/s), `max_throttle` (ceiling 0.30), and `wall_clearance` (0.25 m) in `config/mapping_controller.yaml` for normal
+pace changes, then rebuild and restart the disabled controller. Feed-forward is kept
+small; feedback and an upward throttle slew limit accommodate response changes between
+runs. Do not copy the earlier experimental high feed-forward values from historical
+logs. Steering remains the existing `gap_controller.py` implementation.
+
+A helper test with `--stop-after-lap` ignores an initial nearby start-line crossing,
+requires meaningful travel, and continues 2 m beyond a subsequent crossing for SLAM
+closure overlap. `--after-lap-distance` changes that overlap. It then disables and
+records five seconds of coast-down. A short standstill at a wall can mean no feasible
+forward gap, distinct from a stale-sensor stop; inspect `reason` and `clearance_m`.
+Reverse recovery has not been implemented.
+
+## Final verified artifacts and handoff (local October 24, UTC October 25)
+
+Successful tighter gap-following run:
+`diagnostics/mapping_20261025T032930Z/close_gap/` (bag, evaluation JSONL, summary).
+One lap plus closure overlap, zero collisions, peak 1.572 m/s, straight tracking error
+0.132 m/s. Final settings use 0.25 m obstacle clearance and 0.45-1.0 m lookahead;
+the original numerical gap implementation remains unchanged. Ordinary overspeed uses
+smooth feedback; hard coasting is reserved for >0.25 m/s above reference. Brief
+tracking interruptions no longer reset the upward throttle allowance to zero.
+
+Saved prefix (host-persistent):
+
+```text
+/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724
+```
+
+Verified `.posegraph`, `.data`, `.yaml`, `.pgm`, and manifest. Local `map_review.png`
+shows the completed loop, and `.raster_review.json` records its coarse topology check.
+The save took about ten seconds in this run; wait for completed status, not a fixed
+two-second sleep. Draft manifests intentionally do not approve future racing stages.
+
+Verified fresh-process localization and 12-second drive:
+`diagnostics/localization_final_20261025T034209Z/reload_drive/`. Its initial pose came
+from the preceding SLAM estimate, not GT; all armed samples had valid tracking and
+collision change was zero. Final aligned map-position error was 0.065 m. The test used
+`target_speed:=0.6`; the live driver was then restored to 1.5 m/s and disabled.
+
+To reproduce from **Unity reset-to-start**, stop the existing stack first, then:
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+ros2 launch autodrive_roboracer mapping.launch.py mode:=localization \
+  map_file:=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724 \
+  initial_pose:='[0,0,0]'
+```
+
+An optional `target_speed:=0.6` launch override supports a slow verification run;
+omitting it uses `config/mapping_controller.yaml` (currently 1.5 m/s). This argument
+is an initialization override, not live parameter tuning. Runtime `ros2 param set`
+does not rebuild the controller configuration; restart disabled after configuration
+changes. Reconnect Unity and verify tracking before enabling:
+
+```bash
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: true}'
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: false}'
+```
+
+Final checks: 88 unittest regressions passed, a clean package build passed, and focused
+lint passed. TF ownership was also checked in recorded transport. Keep the raw failure
+runs: they distinguish bad gyro gating, velocity-only fusion drift, copied-install
+testing mistakes, and throttle/coasting tuning failures from the final validated run.
+
+## Features 6-7: reproduce the corridor, optimized line, and images offline
+
+This stage does not require Unity to move or even be open. It reads a previously saved
+map and generates geometric artifacts. It does **not** replace the active gap driver,
+publish actuator commands, or imply that trajectory tracking has been validated.
+
+### Dependencies and installed entry point
+
+Verified in the current ROS Humble container:
+
+```bash
+apt-get update
+apt-get install -y python3-scipy python3-skimage python3-matplotlib python3-yaml
+python3 -m pip install -r /home/autodrive_devkit/src/autodrive_devkit/requirements_planning.txt
+```
+
+The Dockerfiles include these additions. OSQP is installed after the image's numerical
+dependencies, avoiding an unnecessary NumPy/SciPy ABI upgrade. Rebuild using the isolated
+`/tmp/mapping_ws` recipe above, then source its install. The new executable is `plan_track`.
+As before, changing only source/PYTHONPATH does not establish that an installed ROS
+entry point loads that source: rebuild before installed-command verification.
+
+### Feature 6 independently: closed corridor and reference
+
+Verified installed command (choose a **new** output directory):
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+MAP=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.yaml
+OUT=/home/autodrive_devkit/src/autodrive_devkit/diagnostics/corridor_$(date -u +%Y%m%dT%H%M%SZ)
+ros2 run autodrive_roboracer plan_track --map "$MAP" --output "$OUT" --corridor-only
+```
+
+Expected: `corridor.png` shows one ordered loop inside the actual inner/outer walls;
+green cross-sections stop at the corresponding boundaries. Magenta marks the periodic
+seam. The separate reference route must pass footprint, steering and seam validation.
+Open loops, multi-infield maps, disconnected major free components, or an unsafe/narrow
+reference fail with `failure.json`. Small disconnected map artifacts are not used to
+invent additional routes. Gray 205 from the trinary saver is always treated as unknown,
+even when the saved YAML's threshold would classify it as free.
+
+### Feature 7: minimum-curvature route and comparison images
+
+Verified source command used for the final generated artifacts:
+
+```bash
+export PYTHONPATH=/home/autodrive_devkit/src/autodrive_devkit:$PYTHONPATH
+python3 -m autodrive_roboracer.track_planning \
+  --map "$MAP" \
+  --config /home/autodrive_devkit/src/autodrive_devkit/config/track_planning.yaml \
+  --output /home/autodrive_devkit/src/autodrive_devkit/diagnostics/planning_features_6_7/validated
+```
+
+That exact output already exists; use a fresh name when rerunning. After rebuilding,
+the equivalent installed invocation is `ros2 run autodrive_roboracer plan_track` with
+the same flags. `--counterclockwise` changes direction. Do not tune physical dimensions
+or shrink uncertainty margins simply to make an infeasible map pass.
+
+Final images under `diagnostics/planning_features_6_7/validated/`:
+
+- `corridor.png`: correct topology, boundaries, ordered reference and width samples.
+- `minimum_curvature.png`: orange optimized line, dashed cyan reference, full car outlines.
+- `curvature.png`: spatial curvature and a shared-phase before/after plot with steering limit.
+
+Expected final evidence in `report.json`: optimized true; objective reduction ~16.68%;
+loop length 32.69 m; conservative body clearance >=0.19503 m; steering curvature below
+1.73504 1/m; no self-intersection; zero periodic seam error. It is a validated local
+geometric improvement, not a guarantee of the global optimum or minimum lap time.
+
+The final path uses the assumed 0.40 m front / 0.12 m rear / 0.14 m half-width body,
+plus safety and localization allowances. Plotted bodies are a sparse illustration;
+actual validation used 1,959 route poses and roughly 560,000 filled-body sample points.
+At a later tracking test, use localization against this same saved map and account for
+real tracking error; this offline check does not replace that requirement.
+
+### Export contract and failure handling
+
+`corridor.npz` and `path.npz` use schema 1 and frame `map`. Both carry the source map
+fingerprint. The path stores periodic control points/knots plus physical arc-length
+samples, heading, and curvature. `path.csv` has five geometry columns and no speed.
+Future planners can replace the geometric optimizer while retaining the corridor,
+`PeriodicPath`, dense validator, and export contract for late-apex routes later.
+
+Consumers should call `load_validated_path(file, grid, current_vehicle_config)` to check
+the map/schema/frame and revalidate the actual current body and margins. Do not select
+an output based solely on the presence of a filename. Failed runs remove partial path
+exports and write `failure.json`; populated output directories are never overwritten.
+If a QP fails, only an independently validated reference/last accepted curve can be
+returned, and the report explicitly says whether a fallback was used.
+
+Final automated verification: 102 tests passed, focused planning lint passed, package
+build passed, and the installed corridor-only command ran successfully. These tests
+cover analytic-curvature derivatives, solver failure, footprint obstacles, map ambiguity,
+frame rotation, seam continuity and exported-path/map mismatch. Simulator route tracking
+remains **unvalidated** and no speed profile exists yet; these are later features.
+
+
+Runtime restart verified on this Windows installation (PowerShell):
+
+```powershell
+Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe" -WindowStyle Hidden
+# Wait until docker version reports a Server, then:
+docker start roboracer-feature1-live
+```
+
+Container startup alone does not start the bridge. Source the workspace and launch the
+mapping stack as above, then check Unity Connect. Current runtime installation is under
+`AppData/Local/Programs/DockerDesktop`, not `C:/Program Files/Docker/Docker`.
+
+For localization away from the start, pass a **known map-frame** pose:
+
+```bash
+ros2 launch autodrive_roboracer mapping.launch.py mode:=localization \
+  map_file:=/path/to/track_PREFIX initial_pose:='[map_x,map_y,yaw_radians]'
+```
+
+Replace the symbolic values with finite numbers. A pose captured from the previous
+SLAM session is valid evidence; simulator ground truth is not used to seed localization.
+Humble 2.6.10 localization rejected start-at-first-node/dock during testing, so the
+launch uses the given-pose API (default `[0,0,0]` for reset-to-start).

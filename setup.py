@@ -28,7 +28,12 @@ setup(
             'autodrive_bridge = autodrive_roboracer.autodrive_bridge:main', # AutoDRIVE ROS 2 bridge
             'teleop_keyboard = autodrive_roboracer.teleop_keyboard:main', # Teleoperation with keyboard
             'wall_follow_node = autodrive_roboracer.wall_follow_node:main',
+            'legacy_gap_node = autodrive_roboracer.legacy_gap_node:main',
             'sensor_diagnostics_node = autodrive_roboracer.sensor_diagnostics_node:main',
+            'local_odometry_node = autodrive_roboracer.local_odometry_node:main',
+            'mapping_controller_node = autodrive_roboracer.mapping_controller_node:main',
+            'mapping_session_node = autodrive_roboracer.mapping_session_node:main',
+            'plan_track = autodrive_roboracer.track_planning:main',
         ],
     },
 )

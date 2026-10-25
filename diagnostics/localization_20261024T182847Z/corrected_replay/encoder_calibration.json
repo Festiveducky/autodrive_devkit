@@ -1,0 +1,5 @@
+{
+  "meters_per_encoder_unit": 0.06709353473730133,
+  "relative_median_spread": 0.0821931629577238,
+  "source": "lidar_only"
+}

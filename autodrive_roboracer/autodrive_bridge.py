@@ -209,13 +209,10 @@ def create_tf_msg(child_frame_id, parent_frame_id, position_tf, orientation_tf):
 
 def broadcast_transforms(tf_broadcaster, autodrive):
     tf_list = []
-    tf_list.append(create_tf_msg("roboracer_1", "world", autodrive.position, autodrive.orientation_quaternion)) # Vehicle frame defined at center of rear axle
+    if autodrive_bridge.get_parameter('publish_world_tf').value:
+        tf_list.append(create_tf_msg("roboracer_1", "world", autodrive.position, autodrive.orientation_quaternion))
     tf_list.append(create_tf_msg("left_encoder", "roboracer_1", np.asarray([0.0, 0.12, 0.0]), quaternion_from_euler(0.0, 120*autodrive.encoder_angles[0]%6.283, 0.0)))
     tf_list.append(create_tf_msg("right_encoder", "roboracer_1", np.asarray([0.0, -0.12, 0.0]), quaternion_from_euler(0.0, 120*autodrive.encoder_angles[1]%6.283, 0.0)))
-    tf_list.append(create_tf_msg("ips", "roboracer_1", np.asarray([0.08, 0.0, 0.055]), np.asarray([0.0, 0.0, 0.0, 1.0])))
-    tf_list.append(create_tf_msg("imu", "roboracer_1", np.asarray([0.08, 0.0, 0.055]), np.asarray([0.0, 0.0, 0.0, 1.0])))
-    tf_list.append(create_tf_msg("lidar", "roboracer_1", np.asarray([0.2733, 0.0, 0.096]), np.asarray([0.0, 0.0, 0.0, 1.0])))
-    tf_list.append(create_tf_msg("front_camera", "roboracer_1", np.asarray([-0.015, 0.0, 0.15]), np.asarray([0, 0.0871557, 0, 0.9961947])))
     tf_list.append(create_tf_msg("front_left_wheel", "roboracer_1", np.asarray([0.33, 0.118, 0.0]), quaternion_from_euler(0.0, 0.0, np.arctan((2*0.141537*np.tan(autodrive.steering))/(2*0.141537-2*0.0765*np.tan(autodrive.steering))))))
     tf_list.append(create_tf_msg("front_right_wheel", "roboracer_1", np.asarray([0.33, -0.118, 0.0]), quaternion_from_euler(0.0, 0.0, np.arctan((2*0.141537*np.tan(autodrive.steering))/(2*0.141537+2*0.0765*np.tan(autodrive.steering))))))
     tf_list.append(create_tf_msg("rear_left_wheel", "roboracer_1", np.asarray([0.0, 0.118, 0.0]), quaternion_from_euler(0.0, autodrive.encoder_angles[0]%6.283, 0.0)))
@@ -420,6 +417,7 @@ def main():
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     autodrive_bridge = rclpy.create_node('autodrive_bridge') # Create ROS 2 node
+    autodrive_bridge.declare_parameter('publish_world_tf', True)
     command_safety = CommandSafetyAdapter(autodrive_bridge)
     qos_profile = QoSProfile( # Ouality of Service profile
         durability=QoSDurabilityPolicy.VOLATILE, # Volatile durability with no attempt made to persist samples
@@ -429,6 +427,16 @@ def main():
         )
     cv_bridge = CvBridge() # ROS bridge object for OpenCV library to handle image data
     transform_broadcaster = tf2_ros.TransformBroadcaster(autodrive_bridge) # Initialize transform broadcaster
+    # Rigid mounts are valid at every acquisition time. Publishing these dynamically
+    # just before a scan otherwise forces unnecessary future-TF waits for that scan.
+    static_broadcaster = tf2_ros.StaticTransformBroadcaster(autodrive_bridge)
+    static_broadcaster.sendTransform([
+        create_tf_msg('ips', 'roboracer_1', [0.08, 0.0, 0.055], [0., 0., 0., 1.]),
+        create_tf_msg('imu', 'roboracer_1', [0.08, 0.0, 0.055], [0., 0., 0., 1.]),
+        create_tf_msg('lidar', 'roboracer_1', [0.2733, 0.0, 0.096], [0., 0., 0., 1.]),
+        create_tf_msg('front_camera', 'roboracer_1',
+                      [-0.015, 0.0, 0.15], [0., 0.0871557, 0., 0.9961947]),
+    ])
     publishers = {e.name: autodrive_bridge.create_publisher(e.type, e.topic, qos_profile)
                   for e in config.pub_sub_dict.publishers} # Publishers
     callbacks = {

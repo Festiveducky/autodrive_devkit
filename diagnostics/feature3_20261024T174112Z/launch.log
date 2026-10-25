@@ -1,0 +1,50 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-24-17-41-13-295074-adebfe04f10a-1508
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [1531]
+[INFO] [local_odometry_node-2]: process started with pid [1533]
+[INFO] [ekf_node-3]: process started with pid [1535]
+[local_odometry_node-2] [INFO] [1792863675.141756466] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[autodrive_bridge-1] [INFO] [1792863675.962157164] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792863676.017569123] [autodrive_bridge]: Command gate: enabled=False owner=None reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792863753.048019572] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792863753.208318477] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863762.438469943] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863762.700477972] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863762.774806340] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863762.853549952] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863765.407830492] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863766.185228407] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863766.990282458] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863767.839691869] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863768.600695073] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863769.528202648] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command already expired in transport
+[autodrive_bridge-1] [INFO] [1792863770.222261585] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863770.561273615] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863770.967023265] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863771.156526443] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863771.889602137] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863772.844332943] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863773.331568681] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command already expired in transport
+[autodrive_bridge-1] [INFO] [1792863773.754980222] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863774.179031687] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863774.503100458] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863774.875137382] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863775.197045620] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863775.499590474] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863775.813983088] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863776.061796796] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863776.203140269] [autodrive_bridge]: Command gate: enabled=True owner=/wall_follow_node reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792863777.433804357] [autodrive_bridge]: Command gate: enabled=False owner=/wall_follow_node reason=command timeout
+[autodrive_bridge-1] [INFO] [1792863777.562306139] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792863777.674176150] [autodrive_bridge]: Command gate: enabled=False owner=None reason=discarding command sent before ownership transition
+[WARNING] [launch]: user interrupted with ctrl-c (SIGINT)
+[INFO] [ekf_node-3]: sending signal 'SIGINT' to process[ekf_node-3]
+[INFO] [local_odometry_node-2]: sending signal 'SIGINT' to process[local_odometry_node-2]
+[INFO] [autodrive_bridge-1]: sending signal 'SIGINT' to process[autodrive_bridge-1]
+[ekf_node-3] [INFO] [1792864494.244693645] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[autodrive_bridge-1] KeyboardInterrupt
+[autodrive_bridge-1] 2026-10-24T17:54:54Z
+[autodrive_bridge-1] Connected!
+[INFO] [ekf_node-3]: process has finished cleanly [pid 1535]
+[INFO] [local_odometry_node-2]: process has finished cleanly [pid 1533]
+[INFO] [autodrive_bridge-1]: process has finished cleanly [pid 1531]

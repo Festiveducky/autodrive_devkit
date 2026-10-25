@@ -1,0 +1,19 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-24-17-59-44-199498-adebfe04f10a-15
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [34]
+[INFO] [local_odometry_node-2]: process started with pid [36]
+[INFO] [ekf_node-3]: process started with pid [38]
+[INFO] [async_slam_toolbox_node-4]: process started with pid [40]
+[INFO] [mapping_session_node-5]: process started with pid [42]
+[INFO] [mapping_controller_node-6]: process started with pid [44]
+[async_slam_toolbox_node-4] [INFO] [1792864784.470875767] [slam_toolbox]: Node using stack size 40000000
+[async_slam_toolbox_node-4] [INFO] [1792864784.626986765] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[async_slam_toolbox_node-4] [INFO] [1792864784.629537169] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[local_odometry_node-2] [INFO] [1792864785.780050874] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[async_slam_toolbox_node-4] [INFO] [1792864787.170948085] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792864787.108 for reason 'discarding message because the queue is full'
+[autodrive_bridge-1] [INFO] [1792864787.269023778] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792864787.309424218] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=simulator connected; waiting for fresh pair
+[async_slam_toolbox_node-4] Info: clipped range threshold to be within minimum and maximum range!
+[async_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[autodrive_bridge-1] [INFO] [1792864787.358893387] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[async_slam_toolbox_node-4] [INFO] [1792864789.706069570] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792864789.625 for reason 'discarding message because the queue is full'

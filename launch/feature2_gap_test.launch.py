@@ -23,7 +23,7 @@ def generate_launch_description():
             'command_owner': '/wall_follow_node',
         }])
     controller = Node(
-        package='autodrive_roboracer', executable='wall_follow_node',
+        package='autodrive_roboracer', executable='legacy_gap_node',
         name='wall_follow_node', output='screen', parameters=[config, {
             'max_throttle': ParameterValue(
                 LaunchConfiguration('max_throttle'), value_type=float),

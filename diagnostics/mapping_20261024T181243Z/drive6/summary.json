@@ -1,0 +1,31 @@
+{
+  "duration_s": 50.003559832000064,
+  "samples": 866,
+  "max_estimated_speed_m_s": 0.6635361003857436,
+  "collision_change": 0,
+  "lap_change": 0,
+  "odometry": {
+    "position_rmse_m": 0.03053234198449619,
+    "final_position_error_m": 0.04339586393981624,
+    "final_yaw_error_rad": -0.0010458928532373069
+  },
+  "map_pose": {
+    "position_rmse_m": 0.03409832208859068,
+    "final_position_error_m": 0.014918287231311934,
+    "final_yaw_error_rad": 0.016404107146763325
+  },
+  "preliminary_response_fit": {
+    "model": "dv/dt = A*throttle - B*v - C; sensor estimates only",
+    "A_B_C": [
+      27.492564863350054,
+      1.7549626173580624,
+      0.04910842975812346
+    ],
+    "rank": 3,
+    "samples": 94,
+    "held_out_rmse_m_s2": 0.37952317747352204,
+    "usable": true,
+    "applied_to_controller": false,
+    "warning": "Preliminary; correlated scan noise and actuator delay can bias derivatives."
+  }
+}

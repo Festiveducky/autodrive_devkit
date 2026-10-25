@@ -1,0 +1,31 @@
+stdin is not a terminal device. Keyboard handling disabled.[INFO] [1792899554.702307033] [rosbag2_recorder]: Press SPACE for pausing/resuming
+[INFO] [1792899554.794875335] [rosbag2_storage]: Opened database '/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/close_gap/bag/bag_0.db3' for READ_WRITE.
+[INFO] [1792899554.799245523] [rosbag2_recorder]: Listening for topics...
+[INFO] [1792899554.799280494] [rosbag2_recorder]: Event publisher thread: Starting
+[INFO] [1792899554.827185866] [rosbag2_recorder]: Subscribed to topic '/tf_static'
+[INFO] [1792899554.846992098] [rosbag2_recorder]: Subscribed to topic '/tf'
+[INFO] [1792899554.860355498] [rosbag2_recorder]: Subscribed to topic '/mapping_session/status'
+[INFO] [1792899554.871812242] [rosbag2_recorder]: Subscribed to topic '/mapping_controller/status'
+[INFO] [1792899554.892001181] [rosbag2_recorder]: Subscribed to topic '/local_odometry/status'
+[INFO] [1792899554.905417044] [rosbag2_recorder]: Subscribed to topic '/local_odometry/filtered'
+[INFO] [1792899554.918019070] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/collision_count'
+[INFO] [1792899554.928683979] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/command_status'
+[INFO] [1792899554.947733003] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/imu'
+[INFO] [1792899554.966535118] [rosbag2_recorder]: Subscribed to topic '/local_odometry/lidar_odometry'
+[INFO] [1792899554.982331116] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lap_count'
+[INFO] [1792899554.999021292] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/left_encoder'
+[INFO] [1792899555.014223772] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/throttle'
+[INFO] [1792899555.028743675] [rosbag2_recorder]: Subscribed to topic '/pose'
+[INFO] [1792899555.043670848] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lidar'
+[INFO] [1792899555.056510299] [rosbag2_recorder]: Subscribed to topic '/local_odometry/lidar_twist'
+[INFO] [1792899555.068064707] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/odom'
+[INFO] [1792899555.080819870] [rosbag2_recorder]: Subscribed to topic '/local_odometry/wheel_twist'
+[INFO] [1792899555.093334926] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/right_encoder'
+[INFO] [1792899555.104396510] [rosbag2_recorder]: Subscribed to topic '/map'
+[INFO] [1792899555.117744724] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/steering'
+[INFO] [1792899555.141700420] [rosbag2_recorder]: Subscribed to topic '/local_odometry/imu'
+[INFO] [1792899555.144204840] [rosbag2_recorder]: Recording...
+[INFO] [1792899555.146422500] [rosbag2_recorder]: All requested topics are subscribed. Stopping discovery...
+[INFO] [1792899595.830619798] [rosbag2_cpp]: Writing remaining messages from cache to the bag. It may take a while
+[INFO] [1792899595.867298231] [rosbag2_recorder]: Event publisher thread: Exiting
+[INFO] [1792899595.868904169] [rosbag2_recorder]: Recording stopped

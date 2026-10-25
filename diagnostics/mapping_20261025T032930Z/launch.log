@@ -1,0 +1,77 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-25-03-29-31-749830-adebfe04f10a-138
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [157]
+[INFO] [local_odometry_node-2]: process started with pid [159]
+[INFO] [ekf_node-3]: process started with pid [161]
+[INFO] [async_slam_toolbox_node-4]: process started with pid [163]
+[INFO] [mapping_session_node-5]: process started with pid [165]
+[INFO] [mapping_controller_node-6]: process started with pid [167]
+[async_slam_toolbox_node-4] [INFO] [1792898972.117690634] [slam_toolbox]: Node using stack size 40000000
+[async_slam_toolbox_node-4] [INFO] [1792898972.251198791] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[async_slam_toolbox_node-4] [INFO] [1792898972.252372561] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[local_odometry_node-2] [INFO] [1792898974.334644732] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[autodrive_bridge-1] [INFO] [1792898978.961135557] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792898979.318252165] [autodrive_bridge]: Command gate: enabled=False owner=None reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792898979.631255393] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792898979.656591381] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792898979.707332091] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=discarding command sent before ownership transition
+[async_slam_toolbox_node-4] [INFO] [1792898979.710423191] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792898979.409 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[async_slam_toolbox_node-4] Info: clipped range threshold to be within minimum and maximum range!
+[async_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[autodrive_bridge-1] [INFO] [1792898979.753065272] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792899131.669542565] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[INFO] [mapping_controller_node-6]: process has finished cleanly [pid 167]
+[autodrive_bridge-1] [INFO] [1792899133.212901471] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792899133.304410914] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792899286.550464101] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792899287.672314160] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792899287.748089981] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792899456.670673401] [autodrive_bridge]: Command gate: enabled=False owner=None reason=discarding command sent before ownership transition
+[autodrive_bridge-1] [INFO] [1792899457.652734374] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792899457.744312772] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[async_slam_toolbox_node-4] WARNING: Logging before InitGoogleLogging() is written to STDERR
+[async_slam_toolbox_node-4] W1025 03:37:43.525441   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[async_slam_toolbox_node-4] W1025 03:37:47.813625   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[async_slam_toolbox_node-4] W1025 03:37:49.818881   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[autodrive_bridge-1] [INFO] [1792899550.853854787] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792899551.950389194] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792899552.057125027] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[async_slam_toolbox_node-4] W1025 03:39:18.740381   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[async_slam_toolbox_node-4] W1025 03:39:21.602401   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[async_slam_toolbox_node-4] W1025 03:39:22.914577   197 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[async_slam_toolbox_node-4] [INFO] [1792899572.596300924] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792899572.292 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[async_slam_toolbox_node-4] [INFO] [1792899587.675216974] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792899587.371 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[async_slam_toolbox_node-4] Save To File /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.posegraph 
+[async_slam_toolbox_node-4] Mapper <- Module
+[async_slam_toolbox_node-4] Mapper <- m_pSequentialScanMatcher
+[async_slam_toolbox_node-4] Mapper <- m_pGraph
+[async_slam_toolbox_node-4] MapperGraph <- Graph; Graph <- m_Edges; Graph <- m_Vertices
+[async_slam_toolbox_node-4] MapperGraph <- m_pMapper; MapperGraph <- m_pLoopScanMatcher; MapperGraph <- m_pTraversal
+[async_slam_toolbox_node-4] Mapper <- m_pMapperSensorManager
+[async_slam_toolbox_node-4] MapperSensorManager <- m_ScanManagers; MapperSensorManager <- m_Scans
+[async_slam_toolbox_node-4] Mapper <- m_Listeners
+[async_slam_toolbox_node-4] **Finished serializing Mapper**
+[async_slam_toolbox_node-4] Save To File
+[async_slam_toolbox_node-4] **Serializing Dataset**
+[async_slam_toolbox_node-4] Dataset <- m_SensorNameLookup
+[async_slam_toolbox_node-4] Dataset <- m_Data
+[async_slam_toolbox_node-4] [INFO] [1792899697.610326047] [slam_toolbox]: SlamToolbox: Saving map as /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.
+[async_slam_toolbox_node-4] [INFO] [1792899698.155030185] [map_saver]: 
+[async_slam_toolbox_node-4] 	map_saver lifecycle node launched. 
+[async_slam_toolbox_node-4] 	Waiting on external lifecycle transitions to activate
+[async_slam_toolbox_node-4] 	See https://design.ros2.org/articles/node_lifecycle.html for more information.
+[async_slam_toolbox_node-4] [INFO] [1792899698.155381244] [map_saver]: Creating
+[async_slam_toolbox_node-4] [INFO] [1792899698.155549340] [map_saver]: Configuring
+[async_slam_toolbox_node-4] [INFO] [1792899698.161518251] [map_saver]: Saving map from 'map' topic to '/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724' file
+[async_slam_toolbox_node-4] [WARN] [1792899698.161596735] [map_saver]: Free threshold unspecified. Setting it to default value: 0.250000
+[async_slam_toolbox_node-4] [WARN] [1792899698.161613665] [map_saver]: Occupied threshold unspecified. Setting it to default value: 0.650000
+[async_slam_toolbox_node-4] [WARN] [1792899699.201359044] [map_io]: Image format unspecified. Setting it to: pgm
+[async_slam_toolbox_node-4] [INFO] [1792899699.201521913] [map_io]: Received a 623 X 214 map @ 0.025 m/pix
+[async_slam_toolbox_node-4] [INFO] [1792899699.270106775] [map_io]: Writing map occupancy data to /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.pgm
+[async_slam_toolbox_node-4] [INFO] [1792899699.664673583] [map_io]: Writing map metadata to /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.yaml
+[async_slam_toolbox_node-4] [INFO] [1792899699.674955220] [map_io]: Map saved
+[async_slam_toolbox_node-4] [INFO] [1792899699.675061195] [map_saver]: Map saved successfully
+[async_slam_toolbox_node-4] [INFO] [1792899699.677629106] [map_saver]: Destroying
+[async_slam_toolbox_node-4] Dataset <- m_Lasers
+[async_slam_toolbox_node-4] Dataset <- m_pDatasetInfo
+[async_slam_toolbox_node-4] **Finished serializing Dataset**

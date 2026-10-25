@@ -1,0 +1,21 @@
+stdin is not a terminal device. Keyboard handling disabled.[INFO] [1792866204.479097530] [rosbag2_recorder]: Press SPACE for pausing/resuming
+[INFO] [1792866204.595668622] [rosbag2_storage]: Opened database '/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261024T181243Z/mapping_15/bag/bag_0.db3' for READ_WRITE.
+[INFO] [1792866204.598968759] [rosbag2_recorder]: Listening for topics...
+[INFO] [1792866204.599011389] [rosbag2_recorder]: Event publisher thread: Starting
+[INFO] [1792866204.600857194] [rosbag2_recorder]: Recording...
+[INFO] [1792866204.821433685] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/collision_count'
+[INFO] [1792866204.848920189] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/command_status'
+[INFO] [1792866204.882693591] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/imu'
+[INFO] [1792866204.904140215] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lap_count'
+[INFO] [1792866204.929288853] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/left_encoder'
+[INFO] [1792866204.943885533] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/throttle'
+[INFO] [1792866204.980781428] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lidar'
+[INFO] [1792866205.005604525] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/odom'
+[INFO] [1792866205.043695710] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/right_encoder'
+[INFO] [1792866205.065294572] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/steering'
+[INFO] [1792866205.085869197] [rosbag2_recorder]: Subscribed to topic '/tf'
+[INFO] [1792866205.118452196] [rosbag2_recorder]: Subscribed to topic '/tf_static'
+[INFO] [1792866205.443295921] [rosbag2_recorder]: Subscribed to topic '/local_odometry/status'
+[INFO] [1792866206.573715775] [rosbag2_cpp]: Writing remaining messages from cache to the bag. It may take a while
+[INFO] [1792866206.624177317] [rosbag2_recorder]: Event publisher thread: Exiting
+[INFO] [1792866206.629219928] [rosbag2_recorder]: Recording stopped

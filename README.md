@@ -88,3 +88,31 @@ This directory hosts ROS 2 API (a meta-package), which supports modular algorith
 See [RACING_PROGRESS.md](RACING_PROGRESS.md) for feature status, acceptance criteria,
 and conceptual/math explanations. Follow [SIMULATOR_RUNBOOK.md](SIMULATOR_RUNBOOK.md)
 for the Windows simulator, Docker bridge, manual Connect step, and passive diagnostics.
+
+For the integrated slow mapping/localization stack (Features 3-5), build and source the
+updated package, then run this **instead of a separate bridge/controller**:
+
+```bash
+ros2 launch autodrive_roboracer mapping.launch.py
+# After Unity Reset -> Autonomous -> Connect and healthy stationary mapping:
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: true}'
+# Request a coasting stop:
+ros2 service call /mapping_controller/enable std_srvs/srv/SetBool '{data: false}'
+```
+
+Tune measured-speed settings in `config/mapping_controller.yaml`; the old open-loop
+driver is archived as `legacy_gap_node`. The runbook covers graph saving, fresh-session
+localization, bounded tests, and required Humble TF library updates.
+
+For Features 6-7, generate the corridor and minimum-curvature geometry offline:
+
+```bash
+ros2 run autodrive_roboracer plan_track --map /path/to/saved_map.yaml \
+  --config /home/autodrive_devkit/src/autodrive_devkit/config/track_planning.yaml \
+  --output /path/to/new_output_directory
+```
+
+Use `--corridor-only` to test Feature 6 separately. Outputs include corridor/route images,
+curvature comparison, validated periodic geometry and CSV, and a detailed safety report.
+This command sends no driving commands; the gap follower remains the mapping fallback.
+See the progress document for the generated map overlays and validation results.

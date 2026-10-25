@@ -1,13 +1,15 @@
 # Racing implementation progress
 
-Last updated: 2026-10-24. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
+Last updated: 2026-10-25. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
 
 ## Working agreement and architecture
 
-Implement one testable feature per iteration. After implementation, automated checks,
-and a conceptual/math explanation, stop for review of simulator results. Do not advance
-just because code builds. Preserve unrelated working-tree changes and the existing
-controller while its replacement is being developed.
+The user authorized integrating **Features 3-5 together** on 2026-10-24, replacing the
+old driving entry point. Complete and test odometry, slow measured-speed exploration,
+and active mapping/saved-map localization together. On October 25 the user additionally
+authorized **Features 6-7 together**, with map/corridor/line images for joint review.
+Features 8-11 remain out of scope. Preserve unrelated working-tree changes. A build is not simulator
+validation; record partial results and remaining gates explicitly.
 
 Selected architecture: **sensor-based LiDAR SLAM -> minimum-curvature geometric path ->
 learned feasible speed profile -> dynamic nonlinear MPC**. Simulator world pose is for
@@ -17,13 +19,13 @@ stage. Minimum curvature is a geometric objective, not proof of minimum lap time
 
 | # | Feature | Implemented | Automated checks | Simulator validated | Gate / next evidence |
 |---|---|---|---|---|---|
-| 1 | Passive sensor diagnostics and recording | Yes | 20 numerical tests + 1 ROS transport test; package build; focused lint | Yes, with user's Windows simulator/manual driving | Review evidence below; do not start Feature 2 until review |
-| 2 | Bridge command watchdog and exclusive command ownership | Yes | 16 core tests + ROS transport test; build/lint; 58 regressions total | Yes | Review live evidence; Feature 3 remains unstarted |
-| 3 | Encoder/LiDAR/IMU local odometry and TF ownership | No | Pending | Pending | Correct scale/signs, scan degeneracy handling, one TF parent |
-| 4 | Slow measured-speed mapping controller | No | Pending | Pending | Low-speed tracking and stopping, initial acceleration/coasting data |
-| 5 | SLAM Toolbox mapping, saving, localization | No | Pending | Pending | Closed consistent map and relocalization |
-| 6 | Ordered track corridor and footprint clearance | No | Pending | Pending | Correct topology and boundaries on map overlay |
-| 7 | Iterative-QP minimum-curvature path | No | Pending | Pending | Better curvature objective; valid continuous footprint and seam |
+| 1 | Passive sensor diagnostics and recording | Yes | 20 numerical tests + 1 ROS transport test; package build; focused lint | Yes, with user's Windows simulator/manual driving | Validated; passive diagnostics retained |
+| 2 | Bridge command watchdog and exclusive command ownership | Yes | 16 core tests + ROS transport test; build/lint; 58 regressions total | Yes | Validated; integrated owner is /mapping_controller |
+| 3 | Encoder/LiDAR/IMU local odometry and TF ownership | Yes | 88 total regressions; numerical + ROS transport | Yes; full-lap and replay evidence below | Correct scale/signs and one TF chain; high-speed deskew remains future work |
+| 4 | Measured-speed mapping with existing gap steering | Yes | Speed-loop, delayed fast/slow plants, ROS stale/reset checks | Yes; tighter lap, 1.57 m/s peak, no collisions | User settings: speed, throttle cap, wall clearance; no experimental arc planner |
+| 5 | SLAM Toolbox mapping, saving, localization | Yes | Build/lint, held-correction ROS regression, saved artifact checks | Yes; full loop saved and reloaded; localized drive passed | Review map/corridor and dense footprint before later racing stages |
+| 6 | Ordered track corridor and footprint clearance | Yes | 102 regressions total; standalone corridor command, build/lint | Saved-map overlay and geometry validated; route not driven | Review corridor image and assumed body/uncertainty dimensions |
+| 7 | Iterative-QP minimum-curvature path | Yes | Objective/Jacobian, safety/fallback, export/reload checks | Saved-map footprint/steering/seam validated; tracking remains future work | Review orange-line/curvature images; no racing speed profile yet |
 | 8 | Actuator and dynamic bicycle/tire identification | No | Pending | Pending | Held-out prediction improvement; established braking semantics |
 | 9 | Periodic velocity planning | No | Pending | Pending | Curvature/grip limits and braking before corners |
 | 10 | Dynamic NMPC with CasADi/IPOPT | No | Pending | Pending | Low-speed tracking, timing, failure handling, then clean faster laps |
@@ -368,5 +370,550 @@ port 4567 with no command publishers and zero permitted output. `gap_controller.
 remains unchanged. See the runbook for the combined test launch and separate-process
 crash-test procedure.
 
-**Next action:** review completed Feature 2 evidence with the user. Feature 3 (local
-odometry) remains unstarted.
+The Feature 2 stopping evidence above is historical. The current stack uses
+`command_owner:=/mapping_controller`; do not start the archived driver alongside it.
+
+## Integrated Features 3-5: implementation and concepts
+
+### Feature 3: sensor-only local motion and EKF
+
+`local_odometry_node` consumes LiDAR, both raw encoders, gyro rate, and reset-related
+counter changes. It never subscribes to simulator IPS, simulator odometry, or absolute
+IMU orientation. `robot_localization` fuses its accepted measurements and exclusively
+publishes `odom -> roboracer_1`. SLAM exclusively publishes `map -> odom`. The bridge
+disables its former `world -> roboracer_1` transform in this launch. World odometry
+remains available for the separate evaluation observer.
+
+**Point-to-line ICP.** Convert each finite return to `p_i = r_i [cos(a_i), sin(a_i)]`.
+Positive-infinity no-return beams provide no surface point. Estimate a normal `n_j`
+per continuous neighboring surface in the previous scan. Match current points to their
+nearest previous points, discarding correspondences whose nearest point has no valid
+normal. Filtering those points out of the nearest-neighbor tree instead would create
+false correspondences and stationary drift, which the curved-surface regression tests.
+
+For current point p and previous surface point q, minimize the robust residual:
+
+```text
+e_i(x,y,theta) = n_i^T (R(theta) p_i + [x,y] - q_i)
+J_i = [n_x, n_y, -n_x (R p_i)_y + n_y (R p_i)_x]
+(J^T W J) delta = -J^T W e
+W_ii = min(1, 0.025 / max(abs(e_i), 1e-9))
+```
+
+Iterate the small weighted least-squares system, initialized by the previous accepted
+velocity and integrated gyro. The Huber weights reduce isolated bad matches. Reject
+insufficient overlap, excessive residual, implausible motion, and poorly conditioned
+`J^T W J`. Two parallel walls poorly constrain translation along the corridor: a small
+residual alone is not reliable evidence of forward motion. Rejection leaves a missing
+measurement and growing filter uncertainty, rather than asserting zero motion.
+
+**Sensor offset and velocity.** The LiDAR is 0.2733 m ahead of the rear-axle frame. A
+turn moves this sensor even when the rear axle translates little. Remove that lever arm:
+
+```text
+T_body_previous_body_current = T_body_lidar T_lidar_motion inverse(T_body_lidar)
+xi = Log_SE2(T_body_motion) / delta_t = [v_x, v_y, yaw_rate]
+```
+
+The SE(2) logarithm accounts for translation during finite rotation; simply dividing
+world-frame x/y displacement by time would give the wrong body velocity during turns.
+A numerical Jacobian propagates scan covariance through these operations. The sensor
+adapter accumulates SE(2) scan displacements and covariance via
+`P_next = F_pose P F_pose^T + G_motion R_motion G_motion^T`, then publishes
+`/local_odometry/lidar_odometry` in the local odom frame. Noise floors cover
+discretization and matching error. Missing matches carry uncertain motion prediction
+and increase covariance; they are not zero-displacement measurements.
+
+This pose observation is deliberate: a velocity-only EKF over intermittent/repeated
+scan packets gave less weight to larger noisy rate bursts than to repeated zero rates,
+losing integrated displacement during turns. Fusing accumulated metric scan pose
+preserves displacement. Do not fuse that pose and its derived twist as independent data.
+
+**Encoder conversion.** Do not assume raw angles are wheel radians. Fit metric scale
+`s = sum(forward_scan_displacement) / sum(mean_encoder_change)` over near-straight
+0.8-1.2 second windows. Keep zero-displacement intervals in the window to avoid selecting
+only favorable samples. Require at least 0.1 m motion, ten candidate windows, positive
+scale, and relative median absolute deviation below 0.15; invalidate a previously learned
+scale if its current candidate spread exceeds that threshold. Then `v_wheel = s * raw_rate`.
+Until that evidence exists, wheel measurements are withheld. Configured scale is an
+explicit alternative in the local-odometry launch, never inferred from ground truth.
+Candidates overlap in time, so this spread is a consistency check, not independent
+statistical confidence. Wheel slip and repeated simulator packets can still bias scale;
+fresh LiDAR consistency gates reject gross disagreement before wheel-speed fusion.
+Wheel speed uses a 0.2 second position-difference window to reduce packet jitter and
+has weaker covariance than the scan-pose observation while this calibration is provisional.
+
+**EKF.** The planar filter predicts a motion state and covariance, then incorporates
+accumulated scan pose and accepted body velocities/yaw rates:
+
+```text
+x_minus = f(x); P_minus = F P F^T + Q
+K = P_minus H^T (H P_minus H^T + R)^(-1)
+x_plus = x_minus + K (z - h(x_minus))
+```
+
+Larger measurement covariance R reduces a sensor's influence; process noise Q allows
+unmodeled motion and uncertainty growth. The YAML makes Q explicit. LiDAR contributes its accumulated **odom-frame scan pose** (x/y/yaw); derived twists
+remain diagnostic outputs and are not fused a second time. Encoders contribute only
+forward speed. Gyro contributes
+yaw rate only when corroborated by recent LiDAR rotation. The first live run showed
+raw gyro integration disagreeing substantially with observed rotation, so blindly
+trusting that rate is inappropriate. The sensor adapter retains raw gyro as an initial
+guess, independently checks the resulting scan fit, and rejects uncorroborated gyro fusion.
+A valid scan match must **not** be discarded because an uncalibrated gyro disagrees.
+The raw gyro seed is used only when consistent with the previous scan yaw rate; otherwise
+matching uses the previous accepted scan velocity. Missing gyro interpolation alone does
+not invalidate a good scan. Raw IMU receipt freshness is still checked for driving.
+No lateral-zero pseudo-measurement hides slip. Closely related scan/gyro information
+is correlated: these noise settings remain conservative tuning, not a calibrated
+probability guarantee. Repeated scans are received with bridge timestamps, not verified
+independent acquisition times. High-speed deskewing remains outside this slow-stage scope.
+
+**Reset and failure behavior.** `/local_odometry/reset` clears differentiation histories
+and requests a filter pose reset in one new epoch. Motion output pauses while it is
+pending. Counter rollbacks coalesce reset requests; an epoch change disarms the driver.
+Resetting when counters are already zero may be invisible to those counters. Stop and
+restart the complete mapping stack after simulator Reset; never continue the same SLAM
+graph across a teleported vehicle. The estimator can predict during missing data, but
+the controller requires independently fresh scan/motion health before commanding drive.
+
+**Tradeoff:** point-to-line matching is metric and fast for small motions, but depends
+on static surfaces and sufficient geometry. EKF fusion provides continuous odometry and
+uncertainty, but cannot remove global drift or repair incorrect units by itself. SLAM
+supplies the global corrections in Feature 5.
+
+### Feature 4: measured-speed slow exploration
+
+The normal driving entry point now delegates to `mapping_controller_node`. The old ROS
+wrapper is archived as `legacy_gap_node`; the numerical clearance-aware gap steering
+is reused. `wall_follow.launch.py` starts the replacement complete stack. The old
+Feature 2 crash-test launch explicitly selects the archived executable for reproducibility.
+
+**Steering goal:** inflate LiDAR obstacles by car clearance and select a broad opening
+with forward and previous-target preference. The archived controller used pursuit:
+
+```text
+delta = atan(2 L sin(target_angle) / lookahead)
+normalized_steering = clamp(delta / delta_max, -1, 1)
+kappa = tan(delta) / L
+```
+
+The user requested the simpler existing wall/follow-gap algorithm on 2026-10-24.
+The experimental arc planner was removed. The normal mapping node reuses
+`gap_controller.compute_command` and its original steering constants; pooled beams
+retain the closest return and invalid beams remain blocked. The speed loop provides
+measured-speed feedback without requiring the user to retune steering. The main user
+settings are `target_speed`, `max_throttle`, and `wall_clearance`; other values remain implementation
+and safety defaults. At the user's request, mapping wall clearance is 0.25 m instead of
+the archived 0.35 m, and lookahead is shortened to 0.45-1.0 m for tighter turns. The
+0.15 m close-side and 0.45 m frontal stop thresholds remain unchanged. This reactive driver can stop if it reaches an unrecoverable
+corner, and cannot reverse out automatically. A complete corridor/path is deliberately
+left to Features 6-7. It is not the future geometric racing line.
+
+**Speed envelope:** target 1.5 m/s on straights by default, increased at the user's request. Limit it by curvature and coasting distance:
+
+```text
+v_corner = sqrt(a_lateral_limit / max(abs(kappa), epsilon))
+d_available = max(0, path_clearance - margin - max(v_measured,0) * latency)
+v_stop = sqrt(2 * a_coast * d_available)
+v_desired = min(v_mapping, v_corner, v_stop)
+v_reference_next = min(v_desired, v_reference + a_accel * delta_t)
+```
+
+The stopping expression follows `v^2 = 2 a d`; the latency term reserves distance before
+the car responds. Downward reference changes apply immediately, while increases ramp
+at 0.6 m/s^2. Initial lateral acceleration (0.5 m/s^2) and coast deceleration
+(0.25 m/s^2) are provisional conservative settings, not measured friction limits.
+Stopping relies on the simulator's actual coasting behavior: zero throttle does not
+mean active braking. No negative-throttle braking semantics are assumed.
+
+**Longitudinal feedback:** with error `e = v_reference - v_measured`, command
+`u_raw = u_offset + k_ff v_reference + k_p e + k_i integral(e dt)`, then clamp
+to `[0,u_max]` and limit upward throttle slew to 0.035 normalized units per second.
+Throttle reductions remain immediate. The initial feed-forward was reduced after
+a runtime restart changed observed response; measured-speed feedback corrects it.
+The default throttle cap is 0.30; this is a ceiling, not a fixed driving command. Feedback speed is low-pass filtered with
+`alpha = dt/(0.15 + dt)`, `v_filtered += alpha*(v_raw-v_filtered)` to reduce packet-rate
+spikes; the response delay is part of the stopping-latency assumption. Integral limits and conditional integration prevent
+windup at saturation; overspeed requests zero throttle, removes positive integral buildup, and retains
+negative correction so excessive feed-forward does not cause a repeated limit cycle.
+Ordinary speed error is corrected continuously; the early predictive coast cutoff
+was removed because it caused unnecessary hesitation. A hard coast override remains
+for speed more than 0.25 m/s above reference. Upward slew saturation suspends positive
+windup. Brief health interruptions still request zero commands but preserve the last
+validated upward-ramp allowance, avoiding a new multi-second ramp after every sample gap.
+Disabled, stale, invalid, or reset inputs request zero commands and clear the integrator.
+When recovering while still armed, initialize the ramp from measured rolling speed;
+restarting every ramp at zero caused repeated unnecessary coast-downs. The independent Feature 2 bridge watchdog still enforces command expiry
+and exclusive ownership at socket emission. Startup is disabled; explicitly arm through
+`/mapping_controller/enable`. Losing scan/map agreement stops drive even if odometry
+continues to publish predictions. Because coasting is gradual, early margins matter.
+
+**Initial acceleration/coasting identification:** control JSONL and the synchronized bag
+record measured velocity, requested throttle, steering, and health. `summarize_mapping.py`
+fits a preliminary straight-motion model:
+
+```text
+(v_next-v)/dt = A u - B v - C
+```
+
+A is throttle effectiveness, B a speed-dependent drag term, and C a rolling-resistance
+term. Chronological training/held-out splitting exposes poor extrapolation; rank checks
+and nonnegative fitted coefficients reject nonphysical fits. The fit is reported, never
+silently applied to the controller. Numerical differentiation magnifies scan noise and
+actuator delay biases it. Broad excitation, repeated coasting trials, and stronger held-out
+validation are needed before upgrading this to Feature 8 dynamics identification.
+No tire friction coefficient can be reliably inferred from one gentle low-speed run.
+Later, lateral excitation and a tire model will constrain `a_y <= mu g` and combined
+longitudinal/lateral forces; those are intentionally not claimed as learned here.
+
+**Tradeoff:** PI is simple, inspectable, and adequate at low speed, but it cannot anticipate
+actuator lag like MPC. The geometry-derived speed envelope supplies a limited preview.
+Slow mapping is separate from future curvature-optimal route tracking.
+
+### Feature 5: active SLAM, persistence, and saved-map localization
+
+`mapping.launch.py` starts the bridge, local sensor adapter, EKF, asynchronous SLAM Toolbox,
+map-session monitor, and replacement driver. In mapping mode, SLAM matches scans to
+nearby map structure, adds relative-pose constraints to a graph, detects candidate loop
+closures, and optimizes the graph. An occupancy grid provides a view of free/occupied
+space; the serialized graph retains the scan/pose information needed for localization.
+
+For poses X_i and scan-derived constraints Z_ij, the graph objective has the form:
+
+```text
+minimize sum_(i,j) || Log(inverse(Z_ij) inverse(X_i) X_j) ||^2_(Omega_ij)
+T_map_body = T_map_odom T_odom_body
+```
+
+The graph optimizer distributes loop error across earlier poses. The changing
+`map -> odom` correction aligns locally continuous odometry with the global map without
+giving the car two TF parents. A visually plausible partial map is not a verified loop.
+Incorrect loop matches can fold similar corridors together, so response/chain/variance
+thresholds stay conservative and the completed-map overlay still requires review.
+
+`mapping_session_node` holds the latest map-to-odom correction between graph updates
+and composes it with odom-to-LiDAR at the scan timestamp before projecting into the grid.
+Humble 2.6.10 can retain an older correction timestamp while stationary; treating that
+header as a stale sensor caused false stops. Independently require fresh receipt of
+SLAM map-to-odom publications, fresh raw scans, and agreement with the occupancy grid. A distance transform gives distance to the nearest occupied cell.
+The agreement fraction is `count(distance < 0.15 m) / finite_return_count`; require at
+least 35 returns and fraction >=0.6. Allow a short TF publication delay before evaluating
+a scan, while requiring fresh receipt of raw scans. This detects many lost-localization
+cases, but a map can agree with its own recent scans despite global distortion. It is
+a tracking gate, not independent map-quality certification.
+
+The monitor records travel and flags a **return-to-start candidate** only after >15 m,
+position within 0.75 m and heading within 0.4 rad of the initial LiDAR pose. Corrections,
+short tracks, and odometry drift can defeat this heuristic. It never labels the map
+reviewed/complete automatically. Feature 6-11 progression remains blocked pending real
+loop/topology/overlay and relocalization evidence.
+
+`/mapping_session/save` asynchronously saves `.posegraph` + `.data`, then occupancy
+`.yaml` + `.pgm`, and writes a manifest checking artifacts. The service acknowledges the
+request; monitor `save_status` for completion/failure. Draft maps are deliberately
+saveable for debugging, always marked `map_reviewed_complete: false`. A successful save
+is not approval of track completeness. Localization mode requires the graph files and
+loads near map pose [0,0,0]; use simulator reset-to-start for that default, or send
+`/initialpose` for a different known pose. It uses scan-to-saved-graph matching and a
+bounded recent-scan buffer. It does not subscribe to ground truth.
+
+**Tradeoff:** SLAM Toolbox provides established scan matching, graph optimization, map
+serialization and localization services. It needs correct TF/timing and similar planar
+geometry can produce ambiguous loops. Fine 0.025 m grid resolution costs CPU/memory;
+the final settings require 0.1 m / 0.1 rad motion before graph additions, avoiding
+unnecessary duplicate stationary scans. The earlier debug graph grew large while
+zero motion thresholds were used; future mapping sessions use the corrected settings. Localization keeps a bounded recent scan history instead.
+
+Primary references: [SLAM Toolbox Humble documentation](https://github.com/SteveMacenski/slam_toolbox/tree/humble),
+[robot_localization configuration](https://github.com/cra-ros-pkg/robot_localization/blob/humble-devel/params/ekf.yaml).
+
+### Combined acceptance criteria and evidence
+
+- Feature 3: stationary drift negligible over 30 s; correct forward/turn signs;
+  aligned short-motion position error <0.25 m and yaw error <0.1 rad; degenerate
+  scans rejected; only `odom` parents the car and only `map` parents `odom`.
+- Feature 4: steady straight target tracking within 0.2 m/s after settling; no
+  collisions; the current requested straight target is 1.5 m/s, with curvature and
+  stopping envelopes reducing it. The bounded helper aborts sustained >2.1 m/s estimates; disable/staleness
+  requests zero throttle; report actual coast-down time/distance and fitted model
+  uncertainty before treating stopping margins as validated.
+- Feature 5: complete track traversal without collisions, coherent closed map with
+  reviewed seam/topology, saved artifacts present/readable, fresh-session graph
+  reload/relocalization and short low-speed tracking. Reject partial maps for later
+  racing-line progression even if mapping and saving work.
+
+Final automated evidence: **88 tests passed**. A clean ROS package build and focused
+lint passed. The ROS tests use
+private remapped actuator topics so they cannot command the live simulator. Synthetic slow/fast
+drag-plant tests, including 0.2 s sensor delay, verify speed feedback and overshoot control, in addition to saturation,
+overspeed, obstacles, nonfinite inputs, stale input, disable, and epoch-change tests.
+
+Initial failed Feature 3 drive: `diagnostics/feature3_20261024T174112Z` showed ~1.09 m
+final position error and 0.338 rad heading error. Retained as failure evidence; it led
+to the stationary correspondence correction and scan-yaw fusion.
+
+Combined early drive: `diagnostics/mapping_20261024T180515Z/drive2` completed without
+collisions. Local odometry final aligned error 0.029 m / 0.00023 rad; SLAM pose final
+aligned error 0.139 m on this short segment. It did **not** pass speed tracking: health
+pauses limited peak speed to 0.251 m/s. Preliminary response fitting was rejected for
+insufficient straight-motion samples. These results do not prove a full mapping lap.
+
+Runtime fixes discovered during integration: TF 0.25.23 deadlocked in paired
+`waitForTransform` / `testTransformableRequests` calls (confirmed with a thread
+backtrace); upgraded to 0.25.24, whose upstream changelog names that fix. Tiny ICP matrix
+operations also oversubscribed BLAS threads; both odometry launches now set numerical
+thread pools to one. Detailed reproduction and final run evidence belong in the runbook.
+
+### Final simulator evidence and exact next step
+
+The user approved Features 3-5 together, requested a 1.5-2 m/s target, then requested
+simple existing gap steering and tighter turns. The final implementation uses the
+existing follow-gap calculation, 1.5 m/s straight target, 0.25 m clearance, and
+0.45-1.0 m lookahead. Curvature and stopping distance reduce speed through turns.
+No reverse recovery, experimental arc planner, learned tire friction, or racing-line
+planner is included. `legacy_gap_node` remains only for reproducing older tests.
+
+**Successful tighter mapping run:**
+`diagnostics/mapping_20261025T032930Z/close_gap/summary.json` and its raw bag.
+Directory names are UTC; this run occurred on October 24 in New York.
+
+| Measurement | Observed |
+|---|---:|
+| Completed lap plus closure overlap | 1 lap + 2 m; 38.59 s including coast recording |
+| Collision-count change | 0 |
+| Peak estimated speed | 1.572 m/s |
+| Straight reference-tracking mean absolute error | 0.132 m/s, 88 evaluated samples |
+| Healthy fraction while armed | 98.96% |
+| Clearance-limit samples / overspeed-coast samples | 1 / 7 |
+| Final aligned local-odometry position / yaw error | 0.037 m / 0.00095 rad |
+| Final aligned map-position / yaw error | 0.241 m / 0.0104 rad |
+| Coasting stop from ~0.626 m/s | Below 0.05 m/s in 1.10 s; ~0.261 m measured travel |
+
+These are recorded measurements, not universal latency/braking guarantees. Most zero
+throttle samples are ordinary coasting, not standstills. Earlier tuning caused repeated
+coast/ramp cycles and a corner stall; those failed runs are retained. A later restart
+showed that installed ROS entry points could load an older installed Python copy despite
+PYTHONPATH: the final live tests rebuilt the package after edits and verified parameters
+and diagnostic fields. Never infer live validation from a source-only edit.
+
+**Saved map prefix:**
+`diagnostics/mapping_20261025T032930Z/track_1792899689150760724`.
+Its `.posegraph`, `.data`, `.yaml`, `.pgm`, and manifest are present. The save service
+took several seconds; only `save_status: saved draft` establishes completion.
+[Local map/trajectory overlay](diagnostics/mapping_20261025T032930Z/map_review.png)
+shows a closed course. Raster review found 99.46% of free cells in one connected free
+component and one significant enclosed nonfree region (13.75 m^2), consistent with a
+single track loop. This supports topology review, not a dense footprint or racing-line
+clearance certificate. Thin wall bands and occasional localization corrections remain.
+
+**Fresh-process saved-map localization:**
+`diagnostics/localization_final_20261025T034209Z/reload_drive/summary.json` and raw bag.
+The initial pose was captured from the previous SLAM estimate, without simulator GT.
+The stack was restarted in localization mode with local odometry reset at that physical
+pose. Stationary scan/map agreement was 100%; all armed samples in the 12 s motion test
+had healthy tracking. Collision change was zero. Final local-odometry error was 0.011 m,
+and final map-position error was 0.065 m (yaw error 0.00575 rad). Coasting from ~0.518 m/s
+took 0.90 s / 0.174 m to get below 0.05 m/s. This validates actual graph reload and
+relocalization, not merely process startup.
+
+**Replay regression:** on the earlier 75-second motion recording, preserving accumulated
+scan pose and rejecting only the untrusted gyro prior reduced final EKF error from
+6.75 m / 1.345 rad to 0.033 m / 0.0060 rad. Corrected replay data lives under
+`diagnostics/localization_20261024T182847Z/corrected_replay_pose/`. The corresponding
+ROS regression deliberately supplies the wrong gyro during a real synthetic turn.
+
+**Remaining uncertainty:** simulator packet/header time differs from verified acquisition
+time, and simulator response changed materially between runs. The preliminary straight
+response fit from the final fast lap was rejected (nonphysical rolling-resistance term);
+it is not silently applied. Friction coefficient and active-braking semantics remain
+unidentified. Conservative acceleration/coasting/lateral limits are configurable priors,
+not an optimized racing speed profile. Automatic map/racing approval remains off:
+manifests default to `map_reviewed_complete: false` until a subsequent explicit corridor
+and footprint review. Features 6-11 remain unimplemented.
+
+**Current runtime:** `roboracer-feature1-live` is connected in saved-map localization
+mode. The replacement driver is disabled, with target restored to 1.5 m/s and wall
+clearance 0.25 m. One bridge, sensor adapter, EKF, SLAM node and driver are intended.
+The next implementation feature is **6: ordered corridor and footprint clearance**,
+only after the user reviews these results. Do not alter the mapping driver further
+unless a concrete new simulator failure warrants it.
+
+The paragraph above records the Features 3-5 handoff. The user subsequently authorized
+Features 6-7; their implementation and current next step follow.
+
+## Feature 6: ordered corridor and footprint clearance
+
+Implemented in `track_geometry.py`, independently runnable with `plan_track --corridor-only`.
+The input is a saved map YAML/image, not simulator ground truth or a hand-drawn track.
+The operation is offline and publishes no driving commands. The gap follower remains
+the existing fallback driver.
+
+### Map interpretation and topology
+
+Read resolution, translation, yaw, image orientation, negate, and thresholds. PGM image
+rows point downward, while map-local y points upward, so flip rows and transform pixel
+centers as `p_map = origin_xy + R(origin_yaw) * resolution * [column+0.5,row+0.5]`.
+Unknown and out-of-map areas are blocked. The Nav2 trinary saver uses gray 205 for unknown;
+this particular YAML has `free_thresh: 0.25`, which could otherwise reclassify gray 205
+as free. The planner conservatively reserves that sentinel as blocked regardless of
+that threshold. The source map is not modified; a SHA-256 fingerprint binds outputs to
+the exact YAML/image. Serialized-graph localization is unaffected by this PGM issue.
+
+Select the dominant connected free component (at least 98% of all free cells), require
+it not to leak to the map border, and require exactly one substantial enclosed infield.
+An open loop or a multi-loop/intersection map fails rather than guessing a route.
+Small artifacts can be ignored for *topology construction*, but remain blocked in the
+original grid used for all safety checks. This implementation targets a single annular
+track, not arbitrary road networks or obstacles requiring a choice of branches.
+
+### Ordered periodic reference and boundaries
+
+Let D_outer be distance to the outside of the filled outer region, and D_inner distance
+to the enclosed infield. Extract the closed level set:
+
+```text
+F(row,column) = D_outer - D_inner = 0
+```
+
+It runs between the two boundaries without skeleton spurs. Orient clockwise by default,
+smooth raster stair steps with a periodic spline, and resample approximately every
+0.15 m of physical arc length. The seam starts near map [0,0]. `--counterclockwise`
+reverses the requested direction. A periodic cubic path explicitly satisfies equal
+position, tangent, and second derivative at both ends; the seam is not an open join.
+
+At sample i, the reference tangent gives left normal `n_i = [-sin(psi_i),cos(psi_i)]`.
+Ray-cast both signs of that normal to the first blocked cell to obtain left/right
+widths. The shared corridor stores ordered reference points, periodic knots, normals,
+raw widths, lateral bounds and both closed boundaries. These are separate from the
+geometric path and from any future velocity/timing data.
+
+### Full car and uncertainty, rather than center-point-only checks
+
+The initial assumed body, measured from rear axle, extends 0.40 m forward, 0.12 m rearward,
+and 0.14 m to either side: 0.52 x 0.28 m total. Verify these conservative assumptions
+when adapting to another vehicle. They are parameters, not hidden constants in the QP.
+Safety and localization allowances are 0.06 m + 0.10 m. Additional sampling allowances
+raise the required conservative footprint clearance to about **0.195 m**.
+
+For pose (p,psi), transform a filled body sampling grid by
+`q = p + R(psi) * [body_x,body_y]`. A distance transform measures each point's distance
+to blocked map space. Subtract a grid/interpolation allowance before comparing with
+the required margin. Validation samples the route at no more than approximately 0.02 m
+and fills the body at 0.025 m spacing, including its interior. An obstacle under the
+body cannot be hidden just because the center or four corners happen to be free.
+Sampling allowances account for motion/rotation between checked poses and gaps between
+body samples. This is conservative validation against the saved raster under the stated
+geometry assumptions; it cannot certify unobserved objects or unmodeled localization error.
+
+Also check self-intersections, spline cusps, steering feasibility, and exact periodic
+seam continuity. The centerline remains a fallback only if it independently passes the
+same checks. Unsafe/narrow maps produce `failure.json`, not an advertised valid route.
+
+**Pros:** ordered and reproducible, uses the real map frame, handles rotated map origins,
+and supplies a reusable corridor to later planners. **Limits:** assumes one closed
+infield; smoothing and raster resolution need validation; maps with branches, gaps, or
+obstructions through the reference may be rejected instead of routed around.
+
+## Feature 7: iterative QP minimum-curvature line
+
+Implemented in `minimum_curvature.py` with OSQP. A candidate shifts each periodic
+reference control point laterally:
+
+```text
+p_i(alpha) = reference_i + n_i * alpha_i
+kappa = (x' y'' - y' x'') / (x'^2 + y'^2)^(3/2)
+J_actual = integral(kappa^2 dl)
+```
+
+The objective penalizes tight bends over physical path length. This can produce a
+**longer but smoother** route; it is neither a shortest-distance objective nor proof
+of minimum lap time. Velocity, tire friction, acceleration and late-apex timing remain
+outside this feature. In particular, do not label the result a globally optimal racing
+trajectory: it is a feasible local SQP improvement of the stated geometric objective.
+
+### How each optimization step works
+
+Periodic cubic interpolation is linear in the control points. Differentiate the spline
+and the curvature formula analytically with respect to alpha. At the current iterate,
+linearize `kappa(alpha+delta) ~= kappa_current + J_kappa delta`. Freeze local quadrature
+weights `w = |p'| * delta_parameter`; the convex subproblem is approximately:
+
+```text
+minimize ||sqrt(W) (kappa_current + J_kappa delta)||^2 + epsilon ||delta||^2
+subject to:
+  lower_bound <= alpha + delta <= upper_bound
+  |delta| <= 0.08 m
+  |kappa_current + J_kappa delta| <= tan(0.52)/0.33
+  clearance_current + J_clearance delta >= required_clearance
+```
+
+The physical steering limit is about **1.735 1/m**. Clearance derivatives include both
+translation and the car's changing heading; otherwise a front corner could swing into
+a wall even if lateral center bounds passed. Coarse footprint constraints are supplemented
+by the actual limiting dense body samples from the preceding validated iterate.
+
+OSQP solves the convex QP; then backtracking tests the **true** nonlinear objective and
+the dense full-footprint/steering/seam checks. Accept only a safe step with a lower true
+objective. If the solver fails or no validated descent step exists, retain the last
+validated path, not an infeasible QP output. The report names the termination condition.
+The final run stopped with `no validated descent step`, not a global-optimality certificate.
+
+**Pros:** interpretable constraints, smooth closed output, substantial geometric improvement,
+and a validated fallback. **Limits:** local rather than global optimization, depends on
+map/vehicle assumptions, and is offline rather than a control-loop solver. A later
+late-apex/minimum-time planner can consume the same `TrackCorridor` and return a
+`PeriodicPath`; `validate_path`, exports, and map-fingerprint checks remain reusable.
+
+### Outputs, validation evidence, and images
+
+Final output: `diagnostics/planning_features_6_7/validated/`.
+Open the [corridor overlay](diagnostics/planning_features_6_7/validated/corridor.png),
+[optimized-line overlay](diagnostics/planning_features_6_7/validated/minimum_curvature.png),
+and [curvature comparison](diagnostics/planning_features_6_7/validated/curvature.png).
+
+- `corridor.png`: red outer wall, cyan inner wall, yellow ordered reference, green widths.
+- `minimum_curvature.png`: orange optimized line, dashed cyan reference, sampled car bodies.
+- `curvature.png`: curvature-colored route and signed-curvature comparison with steering limit.
+- `corridor.npz`: versioned map-frame corridor, boundaries, normal widths/lateral bounds.
+- `path.npz`: versioned validated periodic geometry, actual-arc-length samples and curvature.
+- `path.csv`: `s_m,x_m,y_m,heading_rad,curvature_per_m`; deliberately **no invented speed**.
+- `report.json`: objective, margins, map fingerprint, iterations and validation evidence.
+
+`load_validated_path` checks schema, frame, validation flag and map fingerprint, then
+revalidates the stored curve against the caller's current vehicle geometry. A failed
+run cannot overwrite a populated prior output directory or leave a stale validated path.
+
+| Saved-map result | Value |
+|---|---:|
+| Curvature objective, reference -> optimized | 4.25686 -> 3.54674 (1/m) |
+| Objective reduction | **16.68%** |
+| Optimized loop length | 32.6865 m |
+| Minimum measured corridor width | 1.0917 m |
+| Conservative minimum full-body clearance | 0.195051 m; requirement 0.195031 m |
+| Peak optimized curvature | 0.59835 1/m; steering limit 1.73504 1/m |
+| Self-intersection | None detected |
+| Position / tangent / second-derivative seam error | 0 within numeric checks |
+| Dense route poses / filled-body sample checks | 1,959 / approximately 560,000 |
+
+Automated checks: **102 tests passed**, including 14 new planning tests for unknown pixels,
+frame/rotation handling, open and multi-loop rejection, hidden body obstacles, narrow
+tracks, curvature-Jacobian finite differences, genuine objective improvement, solver
+failure/exception fallback, seam continuity, and artifact/map-mismatch handling. Focused
+lint and a ROS package build passed. The installed `plan_track --corridor-only` command
+also ran on this saved map, independently of Feature 7 optimization.
+
+The final corridor/line/curvature images were generated from the saved map and visually
+reviewed. **The new line has not been driven in simulation**: that requires the later
+tracking/speed stages. `simulator_tracking_validated` and `speed_profile_available` are
+explicitly false. The existing gap follower and its previously validated settings remain
+unchanged. No driving was needed to implement or validate these static geometry stages.
+
+**Exact next step:** review the three images with the user, especially the tighter
+middle bend, inner-wall clearance, and lap seam. Then Feature 8 is dynamics identification;
+Feature 9 adds a feasible speed profile, and Feature 10 adds trajectory tracking. Do not
+silently start following this exported geometric line using the mapping controller.
+
+Primary references: [OSQP convex QP form](https://osqp.org/docs/solver/index.html),
+[SciPy periodic cubic interpolation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.CubicSpline.html),
+[TUM global race trajectory approaches](https://github.com/TUMFTM/global_racetrajectory_optimization).

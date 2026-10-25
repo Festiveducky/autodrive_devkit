@@ -1,0 +1,184 @@
+"""Slow exploration driver with measured speed and sensor/SLAM health gates."""
+
+import json
+import math
+from pathlib import Path
+import signal
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from rclpy.executors import ExternalShutdownException
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import LaserScan
+from std_msgs.msg import Float32, String
+from std_srvs.srv import SetBool
+
+from autodrive_roboracer.gap_controller import ControllerConfig, compute_command
+from autodrive_roboracer.mapping_controller import SpeedConfig, SpeedController, conservative_scan
+
+
+class MappingControllerNode(Node):
+    """Reuse clearance-aware gap steering; replace open-loop throttle with speed PI."""
+
+    def __init__(self):
+        super().__init__('mapping_controller')
+        for key, value in {'enabled': False, 'require_slam': True,
+                           'wall_clearance': 0.25,
+                           'output_dir': str(Path.home() / 'roboracer_mapping')}.items():
+            self.declare_parameter(key, value)
+        defaults = SpeedConfig()
+        for key, value in vars(defaults).items():
+            self.declare_parameter(key, value)
+        self.speed_loop = SpeedController(SpeedConfig(**{
+            key: float(self.get_parameter(key).value) for key in vars(defaults)}))
+        self.enabled = bool(self.get_parameter('enabled').value)
+        self.require_slam = bool(self.get_parameter('require_slam').value)
+        self.steering_config = ControllerConfig(
+            clearance=float(self.get_parameter('wall_clearance').value),
+            min_lookahead=.45, max_lookahead=1.0)
+        self.scan = self.odom = None
+        self.filtered_speed = None
+        self.scan_time = self.odom_time = self.health_time = -math.inf
+        self.health = {}
+        self.map_health = {}
+        self.map_health_time = -math.inf
+        self.previous_angle = 0.0
+        self.last_tick = time.monotonic()
+        self.last_epoch = None
+        root = Path(str(self.get_parameter('output_dir').value)).expanduser()
+        root.mkdir(parents=True, exist_ok=True)
+        self.log = (root / f'control_{time.time_ns()}.jsonl').open('x')
+        self.throttle_pub = self.create_publisher(
+            Float32, '/autodrive/roboracer_1/throttle_command', 1)
+        self.steering_pub = self.create_publisher(
+            Float32, '/autodrive/roboracer_1/steering_command', 1)
+        self.status_pub = self.create_publisher(String, '/mapping_controller/status', 1)
+        self.create_subscription(LaserScan, '/autodrive/roboracer_1/lidar',
+                                 self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(Odometry, '/local_odometry/filtered', self.on_odom, 1)
+        self.create_subscription(String, '/local_odometry/status', self.on_health, 1)
+        self.create_subscription(String, '/mapping_session/status', self.on_map_health, 1)
+        self.create_service(SetBool, '/mapping_controller/enable', self.enable)
+        self.create_timer(0.05, self.tick)
+
+    def on_scan(self, msg):
+        self.scan, self.scan_time = conservative_scan(msg), time.monotonic()
+
+    def on_odom(self, msg):
+        now = time.monotonic()
+        raw = msg.twist.twist.linear.x
+        if not math.isfinite(raw):
+            return
+        dt = now - self.odom_time
+        if self.filtered_speed is None or dt > 0.3:
+            self.filtered_speed = raw
+        else:
+            alpha = dt / (self.speed_loop.config.speed_filter_time_constant + dt)
+            self.filtered_speed += alpha * (raw - self.filtered_speed)
+        self.odom, self.odom_time = msg, now
+
+    def on_health(self, msg):
+        try:
+            health = json.loads(msg.data)
+            epoch = health.get('epoch')
+            if self.last_epoch is not None and epoch != self.last_epoch:
+                self.enabled = False
+                self.speed_loop.reset()
+            self.last_epoch = epoch
+            self.health, self.health_time = health, time.monotonic()
+        except (ValueError, TypeError):
+            self.health = {}
+
+    def enable(self, request, response):
+        self.enabled = request.data
+        self.speed_loop.reset()
+        if not self.enabled:
+            self.publish(0, 0)
+        response.success = True
+        response.message = 'armed; waiting for healthy inputs' if self.enabled else 'coasting stop'
+        return response
+
+    def on_map_health(self, msg):
+        try:
+            self.map_health = json.loads(msg.data)
+            self.map_health_time = time.monotonic()
+        except (ValueError, TypeError):
+            self.map_health = {}
+
+    def publish(self, throttle, steering):
+        self.steering_pub.publish(Float32(data=float(steering)))
+        self.throttle_pub.publish(Float32(data=float(throttle)))
+
+    def tick(self):
+        now = time.monotonic()
+        dt, self.last_tick = now - self.last_tick, now
+        reason = 'driving'
+        throttle = steering = reference = speed = 0.0
+        clearance = None
+        if self.filtered_speed is not None:
+            speed = self.filtered_speed
+        healthy = self.enabled
+        if not healthy:
+            reason = 'disabled'
+        elif now - self.scan_time > 0.3 or now - self.odom_time > 0.3:
+            healthy, reason = False, 'stale scan or velocity'
+        elif now - self.health_time > 1.0 or not self.health.get('tracking_valid', False):
+            healthy, reason = False, 'odometry tracking unavailable'
+        elif self.require_slam:
+            if (now - self.map_health_time > 0.6
+                    or not self.map_health.get('tracking_valid', False)):
+                healthy, reason = False, 'scan/map agreement unavailable'
+        if healthy:
+            command = compute_command(self.scan, self.steering_config, self.previous_angle)
+            self.previous_angle = command.target_angle
+            steering = command.steering
+            clearance = min(command.front_clearance, command.target_distance)
+            healthy = command.reason == 'driving'
+            reason = command.reason
+            throttle, reference = self.speed_loop.step(
+                speed, steering, clearance,
+                dt, healthy)
+            if healthy and reference < 0.05:
+                reason = 'clearance speed limit'
+            elif healthy and speed > reference + 0.25:
+                reason = 'overspeed coasting'
+        else:
+            # Still request zero on unhealthy data. Resume from measured rolling
+            # speed instead of repeatedly restarting an acceleration ramp at rest.
+            previous_throttle = self.speed_loop.previous_throttle
+            self.speed_loop.reset(speed if self.enabled else 0.0)
+            if self.enabled:
+                self.speed_loop.previous_throttle = previous_throttle
+        self.publish(throttle, steering)
+        record = {'stamp_s': self.get_clock().now().nanoseconds / 1e9,
+                  'enabled': self.enabled, 'healthy': healthy, 'reason': reason,
+                  'speed_m_s': speed, 'reference_m_s': reference,
+                  'raw_speed_m_s': None if self.odom is None else self.odom.twist.twist.linear.x,
+                  'throttle': throttle, 'steering': steering}
+        record['clearance_m'] = clearance
+        text = json.dumps(record, allow_nan=False)
+        self.status_pub.publish(String(data=text))
+        self.log.write(text + '\n')
+        self.log.flush()
+
+
+def main(args=None):
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    node = None
+    try:
+        node = MappingControllerNode()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node is not None:
+            node.publish(0, 0)
+            node.log.close()
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

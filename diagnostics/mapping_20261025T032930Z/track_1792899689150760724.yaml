@@ -1,0 +1,7 @@
+image: track_1792899689150760724.pgm
+mode: trinary
+resolution: 0.025
+origin: [-3.95, -4.54, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25

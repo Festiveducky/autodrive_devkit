@@ -1,0 +1,3 @@
+# Install SciPy, scikit-image, Matplotlib, Pillow, and PyYAML with the documented apt recipe.
+# Keep the ROS image's existing NumPy/SciPy versions rather than upgrading that ABI.
+osqp>=1.0,<2

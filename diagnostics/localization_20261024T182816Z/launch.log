@@ -1,0 +1,38 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-24-18-28-17-476725-adebfe04f10a-20
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [39]
+[INFO] [local_odometry_node-2]: process started with pid [41]
+[INFO] [ekf_node-3]: process started with pid [43]
+[INFO] [localization_slam_toolbox_node-4]: process started with pid [45]
+[INFO] [mapping_session_node-5]: process started with pid [47]
+[INFO] [mapping_controller_node-6]: process started with pid [49]
+[localization_slam_toolbox_node-4] [INFO] [1792866497.740887195] [slam_toolbox]: Node using stack size 40000000
+[localization_slam_toolbox_node-4] [INFO] [1792866497.894627387] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[localization_slam_toolbox_node-4] [INFO] [1792866497.895474769] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[localization_slam_toolbox_node-4] [WARN] [1792866497.930434592] [slam_toolbox]: LocalizationSlamToolbox: Starting localization at first node (dock) is correctly not supported.
+[local_odometry_node-2] [INFO] [1792866499.501966660] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[autodrive_bridge-1] [INFO] [1792866500.272323196] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792866500.304425605] [autodrive_bridge]: Command gate: enabled=False owner=/mapping_controller reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792866500.403408468] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] Load From File /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261024T181243Z/track_1792866376155563677.posegraph 
+[localization_slam_toolbox_node-4] Mapper <- Module
+[localization_slam_toolbox_node-4] Mapper <- m_pSequentialScanMatcher
+[localization_slam_toolbox_node-4] Mapper <- m_pGraph
+[localization_slam_toolbox_node-4] MapperGraph <- Graph; Graph <- m_Edges; Graph <- m_Vertices
+[localization_slam_toolbox_node-4] MapperGraph <- m_pMapper; MapperGraph <- m_pLoopScanMatcher; MapperGraph <- m_pTraversal
+[localization_slam_toolbox_node-4] Mapper <- m_pMapperSensorManager
+[localization_slam_toolbox_node-4] MapperSensorManager <- m_ScanManagers; MapperSensorManager <- m_Scans
+[localization_slam_toolbox_node-4] Mapper <- m_Listeners
+[localization_slam_toolbox_node-4] **Finished serializing Mapper**
+[localization_slam_toolbox_node-4] Load From File
+[localization_slam_toolbox_node-4] **Serializing Dataset**
+[localization_slam_toolbox_node-4] Dataset <- m_SensorNameLookup
+[localization_slam_toolbox_node-4] Dataset <- m_Data
+[localization_slam_toolbox_node-4] Dataset <- m_Lasers
+[localization_slam_toolbox_node-4] Dataset <- m_pDatasetInfo
+[localization_slam_toolbox_node-4] **Finished serializing Dataset**
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[localization_slam_toolbox_node-4] WARNING: Logging before InitGoogleLogging() is written to STDERR
+[localization_slam_toolbox_node-4] W1024 18:28:35.182722    45 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[localization_slam_toolbox_node-4] Info: clipped range threshold to be within minimum and maximum range!
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]

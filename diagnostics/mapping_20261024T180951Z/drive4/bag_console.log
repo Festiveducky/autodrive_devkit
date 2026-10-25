@@ -1,0 +1,26 @@
+stdin is not a terminal device. Keyboard handling disabled.[INFO] [1792865543.373029882] [rosbag2_recorder]: Press SPACE for pausing/resuming
+[INFO] [1792865543.479239946] [rosbag2_storage]: Opened database '/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261024T180951Z/drive4/bag/bag_0.db3' for READ_WRITE.
+[INFO] [1792865543.486305483] [rosbag2_recorder]: Listening for topics...
+[INFO] [1792865543.489171172] [rosbag2_recorder]: Event publisher thread: Starting
+[INFO] [1792865543.507982419] [rosbag2_recorder]: Subscribed to topic '/tf'
+[INFO] [1792865543.529786795] [rosbag2_recorder]: Subscribed to topic '/local_odometry/status'
+[INFO] [1792865543.553699765] [rosbag2_recorder]: Subscribed to topic '/pose'
+[INFO] [1792865543.567535266] [rosbag2_recorder]: Subscribed to topic '/map'
+[INFO] [1792865543.584849111] [rosbag2_recorder]: Subscribed to topic '/local_odometry/filtered'
+[INFO] [1792865543.587500948] [rosbag2_recorder]: Recording...
+[INFO] [1792865544.725643514] [rosbag2_recorder]: Subscribed to topic '/mapping_controller/status'
+[INFO] [1792865544.948752788] [rosbag2_recorder]: Subscribed to topic '/mapping_session/status'
+[INFO] [1792865545.393483661] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/steering'
+[INFO] [1792865545.444207800] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/right_encoder'
+[INFO] [1792865545.484520707] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/odom'
+[INFO] [1792865545.557481867] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lidar'
+[INFO] [1792865545.589492592] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/throttle'
+[INFO] [1792865545.624590462] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/left_encoder'
+[INFO] [1792865545.651192288] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lap_count'
+[INFO] [1792865545.696145351] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/imu'
+[INFO] [1792865545.734883314] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/command_status'
+[ERROR] [1792865545.760521623] [rosbag2_recorder]: discovery_future_.wait_for(100) return status: timeout
+[INFO] [1792865545.780623375] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/collision_count'
+[INFO] [1792865545.794717501] [rosbag2_cpp]: Writing remaining messages from cache to the bag. It may take a while
+[INFO] [1792865545.814801850] [rosbag2_recorder]: Event publisher thread: Exiting
+[INFO] [1792865545.817193035] [rosbag2_recorder]: Recording stopped

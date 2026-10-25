@@ -1,0 +1,172 @@
+{
+  "planner": "conservative_reference",
+  "optimized": false,
+  "fallback_used": false,
+  "improvement_fraction": 0.0,
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.3357029945154857,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 0.9174947964826073,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 1530,
+    "critical_footprints": [
+      {
+        "parameter": 17.959237919226833,
+        "body_offset": [
+          0.003809523809523818,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.119053162112053,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.79942267634161,
+        "body_offset": [
+          0.1523809523809524,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.639607433456387,
+        "body_offset": [
+          0.2761904761904762,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.278868404997276,
+        "body_offset": [
+          -0.020952380952380945,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.4386836478825,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.479792190571164,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 20.795958480439523,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      }
+    ]
+  },
+  "schema_version": 1,
+  "frame": "map",
+  "map_sha256": "da405a5aef878be1dad811904c63db08a9ccd5ebeaf4242641937e7c10ee3632",
+  "source_map": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.yaml",
+  "configuration": {
+    "sample_spacing": 0.15,
+    "smoothing": 0.035,
+    "body_front": 0.4,
+    "body_rear": 0.12,
+    "body_half_width": 0.14,
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "wheelbase": 0.33,
+    "max_steering_angle": 0.52,
+    "validation_spacing": 0.02,
+    "footprint_spacing": 0.025,
+    "max_iterations": 25,
+    "trust_region": 0.08
+  },
+  "topology": {
+    "free_component_fraction": 0.9946012046468667,
+    "infield_area_m2": 13.755625000000002,
+    "direction": "clockwise"
+  },
+  "path_length_m": 30.56863304584713,
+  "reference_validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.3357029945154857,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 0.9174947964826073,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 1530,
+    "critical_footprints": [
+      {
+        "parameter": 17.959237919226833,
+        "body_offset": [
+          0.003809523809523818,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.119053162112053,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.79942267634161,
+        "body_offset": [
+          0.1523809523809524,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.639607433456387,
+        "body_offset": [
+          0.2761904761904762,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.278868404997276,
+        "body_offset": [
+          -0.020952380952380945,
+          0.14
+        ]
+      },
+      {
+        "parameter": 18.4386836478825,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      },
+      {
+        "parameter": 17.479792190571164,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 20.795958480439523,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      }
+    ]
+  },
+  "minimum_corridor_width_m": 1.0916666666666668,
+  "simulator_tracking_validated": false,
+  "speed_profile_available": false
+}

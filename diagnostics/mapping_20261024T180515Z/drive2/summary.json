@@ -1,0 +1,22 @@
+{
+  "duration_s": 44.99438947699946,
+  "samples": 5670,
+  "max_estimated_speed_m_s": 0.2509637224965484,
+  "collision_change": 0,
+  "lap_change": 0,
+  "odometry": {
+    "position_rmse_m": 0.043886824955306256,
+    "final_position_error_m": 0.028827728083374953,
+    "final_yaw_error_rad": -0.00022947575042708834
+  },
+  "map_pose": {
+    "position_rmse_m": 0.10059693419538153,
+    "final_position_error_m": 0.13881176630995776,
+    "final_yaw_error_rad": -0.00022947575042753243
+  },
+  "preliminary_response_fit": {
+    "usable": false,
+    "samples": 12,
+    "reason": "insufficient straight motion"
+  }
+}

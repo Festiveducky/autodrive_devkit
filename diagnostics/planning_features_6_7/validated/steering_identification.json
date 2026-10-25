@@ -1,0 +1,14 @@
+{
+  "source_bag": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/close_gap/bag",
+  "metadata_sha256": "077a9880752324a21b054c30b1d430433583c51459e3e2a99c94ad88b817e8d0",
+  "steering_gain_rad_per_normalized": 0.9724139465025803,
+  "relative_median_spread": 0.014229038220431015,
+  "samples": 98,
+  "held_out_yaw_rate_rmse_rad_s": 0.025959441950058663,
+  "prior_yaw_rate_rmse_rad_s": 0.2537862539296434,
+  "usable": true,
+  "wheelbase_m": 0.33,
+  "tires_identified": false,
+  "friction_identified": false,
+  "limitations": "Overlapping windows; low-speed effective kinematic fit, not a tire model."
+}

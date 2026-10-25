@@ -902,3 +902,110 @@ Replace the symbolic values with finite numbers. A pose captured from the previo
 SLAM session is valid evidence; simulator ground truth is not used to seed localization.
 Humble 2.6.10 localization rejected start-at-first-node/dock during testing, so the
 launch uses the given-pose API (default `[0,0,0]` for reset-to-start).
+
+## Real-time NMPC on the saved racing line (2026-10-25)
+
+Verified environment: existing `roboracer-feature1-live` container, Humble, staged
+workspace `/tmp/mapping_ws`, mounted source `/home/autodrive_devkit/src/autodrive_devkit`.
+Install numerical dependencies once per fresh image/container, then build the package:
+
+```bash
+python3 -m pip install -r /home/autodrive_devkit/src/autodrive_devkit/requirements_planning.txt
+python3 -m pip install -r /home/autodrive_devkit/src/autodrive_devkit/requirements_mpc.txt
+```
+
+CasADi and OSQP are also included in the updated Dockerfiles. Follow the staged build
+instructions above after source changes: an old installed ROS console entry point can
+otherwise import old code despite editing the mounted source. A container restart does
+not rebuild it. Do not run two launch stacks or leave the mapping driver publishing
+alongside NMPC; the bridge requires exactly one owner for both command axes.
+
+After a simulator reset to the start, select **Autonomous**, start this stack in the
+sourced container, and press **Connect** in Unity if needed:
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+base=/home/autodrive_devkit/src/autodrive_devkit
+ros2 launch autodrive_roboracer nmpc.launch.py \
+  map_file:="$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724" \
+  path_file:="$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  initial_pose:='[0.0,0.0,0.0]' target_speed:=0.6 \
+  output_dir:="$base/diagnostics/nmpc_manual"
+```
+
+Verified: this loads the saved graph and geometry, starts one localization instance,
+one EKF/local scan-odometry pipeline, and one NMPC controller. **Driving starts disabled**.
+The path and speed envelope are prepared once; there is no online geometric re-planner.
+`target_speed` is a pace ceiling, not the commanded speed in every corner.
+
+In another sourced container shell, inspect `/nmpc/status` and `/mapping_session/status`.
+Wait for `solver_ready: true` and valid stationary localization. For a bounded recorded
+test (verified command; use a new output directory each time):
+
+```bash
+python3 "$base/scripts/validate_mapping.py" "$base/diagnostics/nmpc_test_001" \
+  --controller nmpc --seconds 70 --stop-after-lap --max-speed 1.0
+```
+
+The helper arms the controller, records raw sensors/control/TF and an independent
+evaluation trace, then disables and records five seconds of coasting. Its lap counter
+gate is an evaluation aid, not a guaranteed full-route proof when starting mid-track.
+For manual operation the exact services are:
+
+```bash
+ros2 service call /nmpc/enable std_srvs/srv/SetBool '{data: true}'
+ros2 service call /nmpc/enable std_srvs/srv/SetBool '{data: false}'
+```
+
+Disabling requests zero throttle/coasting, not a proven active emergency brake. Keep
+Unity Reset available. A reset/epoch change requires a correctly seeded localization
+restart before re-enabling. Prefer a whole-container restart while stopped to clear
+all controlled child processes; an interrupted background launch can leave children.
+
+After the drive is disabled, generate review images/metrics (verified):
+
+```bash
+python3 "$base/scripts/plot_nmpc.py" \
+  "$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.yaml" \
+  "$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  "$base/diagnostics/nmpc_test_001"
+```
+
+Output includes `actual_vs_planned.png`, `right_turn_tracking.png`, `tracking.png`,
+`speed_profile.png`, and `tracking_report.json`. Ground truth is plotted separately
+using one fixed initial-pose alignment, never a fitted full-trajectory transform.
+Localized and actual-travel error metrics are separate. Ground truth enters only this
+evaluator, never the controller. Controller JSONL logs include solve/prepare/QP times,
+failed input/reference snapshots, failure category and constraint/clearance evidence.
+
+For a non-actuating numerical timing test after the car is disabled:
+
+```bash
+PYTHONPATH="$base:$PYTHONPATH" python3 "$base/scripts/benchmark_mpc.py" \
+  "$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.yaml" \
+  "$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  "$base/diagnostics/nmpc_benchmark"
+```
+
+Do not run numerical regression suites, plotting, builds or parallel optimizer benches
+during a driving timing test. On this host a concurrent regression run increased RTI
+solves from roughly 25 ms median to 112/69/57 ms for three consecutive updates and
+correctly latched a deadline stop. The final hard limit is 80 ms with a 30 ms expected
+solve-time prediction; the nominal 20 Hz timer is not a hard real-time guarantee on
+Windows/Docker. Use an isolated ROS domain for transport tests:
+`ROS_DOMAIN_ID=82`; preserve the sourced ROS `PYTHONPATH` when prepending mounted source.
+
+Runtime solver is CasADi model/Jacobians plus one OSQP SQP iteration. The slower IPOPT
+implementation is retained offline and is **not** another concurrent online solver.
+The 0.15 s steering command/feedback transport delay is separate from solve time.
+Normalized commands and angle feedback have distinct conversion factors in `nmpc.yaml`.
+
+Unity crash observed during a disabled-controller restart: Windows Application event
+1000 reports native `GameAssembly.dll`, exception `0xc0000005`, at 2026-10-25 00:50 local.
+This identifies the crashing module, not its root cause. Player log location:
+`%USERPROFILE%/AppData/LocalLow/AutoDRIVE Ecosystem/AutoDRIVE Simulator/Player.log`.
+Crash artifacts are under `%TEMP%/AutoDRIVE Ecosystem/AutoDRIVE Simulator/Crashes/`.
+The user reopened Unity and connected successfully; do not attribute the crash to a
+Python exception without additional evidence. Controller remained disabled on restart.

@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--stop-after-lap', action='store_true')
     parser.add_argument('--max-speed', type=float, default=2.1)
     parser.add_argument('--after-lap-distance', type=float, default=2.0)
+    parser.add_argument('--controller', choices=('mapping', 'nmpc'), default='mapping')
     args = parser.parse_args()
     if not 0 < args.seconds <= 600:
         parser.error('duration must be in (0,600] seconds')
@@ -50,7 +51,8 @@ def main():
                        ('/local_odometry/filtered', 'odometry')):
         kept.append(node.create_subscription(Odometry, topic,
                     lambda msg, key=key: odometry(key, msg), 1))
-    for topic, key in (('/mapping_controller/status', 'control'),
+    control_prefix = '/mapping_controller' if args.controller == 'mapping' else '/nmpc'
+    for topic, key in ((control_prefix+'/status', 'control'),
                        ('/mapping_session/status', 'mapping'),
                        ('/local_odometry/status', 'health'),
                        ('/autodrive/roboracer_1/command_status', 'gate')):
@@ -60,7 +62,7 @@ def main():
                 lambda msg: values.update(collisions=msg.data), 1))
     kept.append(node.create_subscription(Int32, '/autodrive/roboracer_1/lap_count',
                 lambda msg: values.update(laps=msg.data), 1))
-    client = node.create_client(SetBool, '/mapping_controller/enable')
+    client = node.create_client(SetBool, control_prefix+'/enable')
 
     def arm(enabled):
         if not client.wait_for_service(timeout_sec=3):
@@ -72,11 +74,11 @@ def main():
 
     topics = ['/autodrive/roboracer_1/' + key for key in (
         'lidar', 'imu', 'left_encoder', 'right_encoder', 'odom', 'throttle', 'steering',
-        'lap_count', 'collision_count', 'command_status')]
+        'lap_count', 'collision_count', 'command_status', 'throttle_command', 'steering_command')]
     topics += ['/tf', '/tf_static', '/map', '/pose', '/local_odometry/filtered',
                '/local_odometry/status', '/local_odometry/lidar_odometry',
                '/local_odometry/lidar_twist', '/local_odometry/wheel_twist',
-               '/local_odometry/imu', '/mapping_controller/status', '/mapping_session/status']
+               '/local_odometry/imu', control_prefix+'/status', '/mapping_session/status']
     bag_log = (root / 'bag_console.log').open('w')
     bag = subprocess.Popen(['ros2', 'bag', 'record', '-o', str(root / 'bag')] + topics,
                            stdout=bag_log, stderr=subprocess.STDOUT)

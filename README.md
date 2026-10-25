@@ -116,3 +116,11 @@ Use `--corridor-only` to test Feature 6 separately. Outputs include corridor/rou
 curvature comparison, validated periodic geometry and CSV, and a detailed safety report.
 This command sends no driving commands; the gap follower remains the mapping fallback.
 See the progress document for the generated map overlays and validation results.
+
+For saved-line tracking, `nmpc.launch.py` selects one saved-map localization stack and
+one exclusive real-time NMPC driver. It loads `path.npz` once; it does not recompute the
+geometric route while driving. Online control uses nonlinear bicycle prediction and
+one condensed OSQP update, with nonlinear footprint/grip validation and a command watchdog.
+It starts disabled. See [SIMULATOR_RUNBOOK.md](SIMULATOR_RUNBOOK.md) for exact launch,
+enable/stop, recording and image commands, and [RACING_PROGRESS.md](RACING_PROGRESS.md)
+for model equations, timing evidence, calibration limits and remaining acceptance gates.

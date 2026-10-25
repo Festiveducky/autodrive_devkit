@@ -19,6 +19,11 @@ def start(context):
     root = LaunchConfiguration('output_dir').perform(context)
     prefix = LaunchConfiguration('map_file').perform(context)
     enabled = LaunchConfiguration('enabled').perform(context).lower() == 'true'
+    controller = LaunchConfiguration('controller').perform(context)
+    if controller not in ('mapping', 'nmpc'):
+        raise ValueError('controller must be mapping or nmpc')
+    if controller == 'nmpc' and mode != 'localization':
+        raise ValueError('NMPC requires saved-map localization')
     controller_overrides = {'output_dir': root, 'enabled': enabled}
     speed_override = LaunchConfiguration('target_speed').perform(context)
     if speed_override:
@@ -37,10 +42,25 @@ def start(context):
         # Humble localization rejects START_AT_FIRST_NODE; use the mapping-origin pose.
         slam_parameters.append({'map_file_name': prefix, 'map_start_at_dock': False,
                                 'map_start_pose': [float(v) for v in initial]})
+    if controller == 'mapping':
+        driver = Node(package='autodrive_roboracer', executable='mapping_controller_node',
+                      name='mapping_controller', output='screen', parameters=[
+                          os.path.join(share, 'config', 'mapping_controller.yaml'), controller_overrides])
+    else:
+        path_file = LaunchConfiguration('path_file').perform(context)
+        if not Path(path_file).is_file():
+            raise ValueError('NMPC requires the validated path.npz file')
+        overrides = {'output_dir': root, 'map_file': prefix+'.yaml', 'path_file': path_file}
+        if speed_override:
+            overrides['pace'] = float(speed_override)
+        driver = Node(package='autodrive_roboracer', executable='nmpc_tracker_node',
+                      name='nmpc_tracker', output='screen', parameters=[
+                          os.path.join(share, 'config', 'nmpc.yaml'), overrides])
     return [
         Node(package='autodrive_roboracer', executable='autodrive_bridge',
              name='autodrive_bridge', output='screen', parameters=[{
-                 'publish_world_tf': False, 'command_owner': '/mapping_controller'}]),
+                 'publish_world_tf': False,
+                 'command_owner': '/mapping_controller' if controller == 'mapping' else '/nmpc_tracker'}]),
         Node(package='autodrive_roboracer', executable='local_odometry_node',
              name='local_odometry_node', output='screen', parameters=[{'output_dir': root}]),
         Node(package='robot_localization', executable='ekf_node', name='local_odometry_ekf',
@@ -53,10 +73,7 @@ def start(context):
         Node(package='autodrive_roboracer', executable='mapping_session_node',
              name='mapping_session', output='screen', parameters=[{
                  'output_dir': root, 'mode': mode}]),
-        Node(package='autodrive_roboracer', executable='mapping_controller_node',
-             name='mapping_controller', output='screen', parameters=[
-                 os.path.join(share, 'config', 'mapping_controller.yaml'), {
-                     **controller_overrides}]),
+        driver,
     ]
 
 
@@ -69,6 +86,8 @@ def generate_launch_description():
         DeclareLaunchArgument('mode', default_value='mapping'),
         DeclareLaunchArgument('enabled', default_value='false'),
         DeclareLaunchArgument('target_speed', default_value=''),
+        DeclareLaunchArgument('controller', default_value='mapping'),
+        DeclareLaunchArgument('path_file', default_value=''),
         DeclareLaunchArgument('map_file', default_value=''),
         DeclareLaunchArgument('initial_pose', default_value='[0.0,0.0,0.0]'),
         DeclareLaunchArgument('output_dir', default_value=(

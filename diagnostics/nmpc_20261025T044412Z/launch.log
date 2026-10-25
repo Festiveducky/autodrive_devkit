@@ -1,0 +1,58 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-25-04-44-13-084984-adebfe04f10a-13
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [37]
+[INFO] [local_odometry_node-2]: process started with pid [39]
+[INFO] [ekf_node-3]: process started with pid [41]
+[INFO] [localization_slam_toolbox_node-4]: process started with pid [43]
+[INFO] [mapping_session_node-5]: process started with pid [45]
+[INFO] [nmpc_tracker_node-6]: process started with pid [47]
+[localization_slam_toolbox_node-4] [INFO] [1792903453.699412324] [slam_toolbox]: Node using stack size 40000000
+[localization_slam_toolbox_node-4] [INFO] [1792903453.934573884] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[localization_slam_toolbox_node-4] [INFO] [1792903453.939626152] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[local_odometry_node-2] [INFO] [1792903455.518500256] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[nmpc_tracker_node-6] [INFO] [1792903457.053248317] [nmpc_tracker]: NMPC initializes disabled; source graph/map and geometry verified.
+[autodrive_bridge-1] [INFO] [1792903457.346432889] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792903457.375297888] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] Load From File /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.posegraph 
+[localization_slam_toolbox_node-4] Mapper <- Module
+[localization_slam_toolbox_node-4] Mapper <- m_pSequentialScanMatcher
+[localization_slam_toolbox_node-4] Mapper <- m_pGraph
+[localization_slam_toolbox_node-4] MapperGraph <- Graph; Graph <- m_Edges; Graph <- m_Vertices
+[localization_slam_toolbox_node-4] MapperGraph <- m_pMapper; MapperGraph <- m_pLoopScanMatcher; MapperGraph <- m_pTraversal
+[localization_slam_toolbox_node-4] Mapper <- m_pMapperSensorManager
+[localization_slam_toolbox_node-4] MapperSensorManager <- m_ScanManagers; MapperSensorManager <- m_Scans
+[localization_slam_toolbox_node-4] Mapper <- m_Listeners
+[localization_slam_toolbox_node-4] **Finished serializing Mapper**
+[localization_slam_toolbox_node-4] Load From File
+[localization_slam_toolbox_node-4] **Serializing Dataset**
+[localization_slam_toolbox_node-4] Dataset <- m_SensorNameLookup
+[localization_slam_toolbox_node-4] Dataset <- m_Data
+[autodrive_bridge-1] [INFO] [1792903460.024852645] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792903460.075324858] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] Dataset <- m_Lasers
+[localization_slam_toolbox_node-4] Dataset <- m_pDatasetInfo
+[localization_slam_toolbox_node-4] **Finished serializing Dataset**
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[localization_slam_toolbox_node-4] WARNING: Logging before InitGoogleLogging() is written to STDERR
+[localization_slam_toolbox_node-4] W1025 04:44:20.969658    43 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[localization_slam_toolbox_node-4] Info: clipped range threshold to be within minimum and maximum range!
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[autodrive_bridge-1] [INFO] [1792903514.279749149] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[INFO] [nmpc_tracker_node-6]: process has finished cleanly [pid 47]
+[autodrive_bridge-1] [INFO] [1792903517.430225842] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792903517.533731958] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=discarding command sent before ownership transition
+[autodrive_bridge-1] [INFO] [1792903517.575157864] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792903595.126587798] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792903598.434246078] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792903598.485774545] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792903598.524786526] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] W1025 04:47:00.628005    77 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[autodrive_bridge-1] [INFO] [1792903684.840432273] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792903687.182915845] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792903687.824500260] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792903687.875758422] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] [INFO] [1792903700.411208753] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792903700.094 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[autodrive_bridge-1] [INFO] [1792903775.577185220] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=simulator disconnected
+[autodrive_bridge-1] [INFO] [1792903775.624989982] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792903784.425077293] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792903784.474284424] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair

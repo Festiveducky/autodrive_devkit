@@ -1,0 +1,75 @@
+[INFO] [launch]: All log files can be found below /root/.ros/log/2026-10-25-04-50-00-074488-adebfe04f10a-13
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [autodrive_bridge-1]: process started with pid [37]
+[INFO] [local_odometry_node-2]: process started with pid [39]
+[INFO] [ekf_node-3]: process started with pid [41]
+[INFO] [localization_slam_toolbox_node-4]: process started with pid [43]
+[INFO] [mapping_session_node-5]: process started with pid [45]
+[INFO] [nmpc_tracker_node-6]: process started with pid [47]
+[localization_slam_toolbox_node-4] [INFO] [1792903800.273017212] [slam_toolbox]: Node using stack size 40000000
+[localization_slam_toolbox_node-4] [INFO] [1792903800.320076631] [slam_toolbox]: Using solver plugin solver_plugins::CeresSolver
+[localization_slam_toolbox_node-4] [INFO] [1792903800.321399717] [slam_toolbox]: CeresSolver: Using SCHUR_JACOBI preconditioner.
+[local_odometry_node-2] [INFO] [1792903801.376290194] [local_odometry_node]: Sensor-only odometry: no IPS/world-pose subscription.
+[autodrive_bridge-1] [INFO] [1792903802.091672151] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792903802.271841398] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[nmpc_tracker_node-6] [INFO] [1792903802.342693072] [nmpc_tracker]: NMPC initializes disabled; source graph/map and geometry verified.
+[autodrive_bridge-1] [INFO] [1792903802.370443458] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792903804.069462057] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=command timeout
+[autodrive_bridge-1] [INFO] [1792903804.170438066] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] Load From File /home/autodrive_devkit/src/autodrive_devkit/diagnostics/mapping_20261025T032930Z/track_1792899689150760724.posegraph 
+[localization_slam_toolbox_node-4] Mapper <- Module
+[localization_slam_toolbox_node-4] Mapper <- m_pSequentialScanMatcher
+[localization_slam_toolbox_node-4] Mapper <- m_pGraph
+[localization_slam_toolbox_node-4] MapperGraph <- Graph; Graph <- m_Edges; Graph <- m_Vertices
+[localization_slam_toolbox_node-4] MapperGraph <- m_pMapper; MapperGraph <- m_pLoopScanMatcher; MapperGraph <- m_pTraversal
+[localization_slam_toolbox_node-4] Mapper <- m_pMapperSensorManager
+[localization_slam_toolbox_node-4] MapperSensorManager <- m_ScanManagers; MapperSensorManager <- m_Scans
+[localization_slam_toolbox_node-4] Mapper <- m_Listeners
+[localization_slam_toolbox_node-4] **Finished serializing Mapper**
+[localization_slam_toolbox_node-4] Load From File
+[localization_slam_toolbox_node-4] **Serializing Dataset**
+[localization_slam_toolbox_node-4] Dataset <- m_SensorNameLookup
+[localization_slam_toolbox_node-4] Dataset <- m_Data
+[localization_slam_toolbox_node-4] Dataset <- m_Lasers
+[localization_slam_toolbox_node-4] Dataset <- m_pDatasetInfo
+[localization_slam_toolbox_node-4] **Finished serializing Dataset**
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[localization_slam_toolbox_node-4] WARNING: Logging before InitGoogleLogging() is written to STDERR
+[localization_slam_toolbox_node-4] W1025 04:50:04.939510    43 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[autodrive_bridge-1] [INFO] [1792903843.477557955] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792903843.520046489] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] Info: clipped range threshold to be within minimum and maximum range!
+[localization_slam_toolbox_node-4] Registering sensor: [Custom Described Lidar]
+[localization_slam_toolbox_node-4] [INFO] [1792903843.944419776] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792903843.640 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[autodrive_bridge-1] [INFO] [1792903963.868627154] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[INFO] [nmpc_tracker_node-6]: process has finished cleanly [pid 47]
+[autodrive_bridge-1] [INFO] [1792903967.368886827] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792903967.468810457] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792903967.517718209] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] W1025 04:53:01.006063    77 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[localization_slam_toolbox_node-4] [INFO] [1792903984.809119700] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792903984.508 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[autodrive_bridge-1] [INFO] [1792904126.718033451] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792904128.986214724] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792904129.131724081] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792904164.581020480] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792904168.376379151] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792904168.720303579] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792904168.776203588] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792904290.322529629] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792904292.641000536] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
+[autodrive_bridge-1] [INFO] [1792904293.221014026] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=discarding command sent before ownership transition
+[autodrive_bridge-1] [INFO] [1792904293.273651608] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[localization_slam_toolbox_node-4] W1025 04:58:27.099058    77 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[localization_slam_toolbox_node-4] [INFO] [1792904308.693313029] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792904308.389 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[localization_slam_toolbox_node-4] W1025 04:58:31.177026    77 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.
+[localization_slam_toolbox_node-4] [INFO] [1792904312.778387694] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792904312.474 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[localization_slam_toolbox_node-4] [INFO] [1792904321.796969221] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792904321.495 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[localization_slam_toolbox_node-4] [INFO] [1792904324.677488175] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792904324.373 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[localization_slam_toolbox_node-4] [INFO] [1792904327.829784023] [slam_toolbox]: Message Filter dropping message: frame 'lidar' at time 1792904327.528 for reason 'the timestamp on the message is earlier than all the data in the transform cache'
+[autodrive_bridge-1] [INFO] [1792904638.919355190] [autodrive_bridge]: Command gate: enabled=False owner=None reason=need exactly one publisher per command topic
+[autodrive_bridge-1] [INFO] [1792904641.176376591] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=waiting for fresh command pair
+[autodrive_bridge-1] [INFO] [1792904641.320429063] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792904699.018994693] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=discarding command sent before ownership transition
+[autodrive_bridge-1] [INFO] [1792904699.068969247] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair
+[autodrive_bridge-1] [INFO] [1792904702.570140153] [autodrive_bridge]: Command gate: enabled=False owner=/nmpc_tracker reason=simulator connected; waiting for fresh pair
+[autodrive_bridge-1] [INFO] [1792904702.620901280] [autodrive_bridge]: Command gate: enabled=True owner=/nmpc_tracker reason=fresh exclusive command pair

@@ -1,0 +1,30 @@
+stdin is not a terminal device. Keyboard handling disabled.[INFO] [1792903975.115767241] [rosbag2_recorder]: Press SPACE for pausing/resuming
+[INFO] [1792903975.206563199] [rosbag2_storage]: Opened database '/home/autodrive_devkit/src/autodrive_devkit/diagnostics/nmpc_20261025T044959Z/timing_drive/bag/bag_0.db3' for READ_WRITE.
+[INFO] [1792903975.209969151] [rosbag2_recorder]: Listening for topics...
+[INFO] [1792903975.210012007] [rosbag2_recorder]: Event publisher thread: Starting
+[INFO] [1792903975.212992381] [rosbag2_recorder]: Recording...
+[INFO] [1792903975.427851134] [rosbag2_recorder]: Subscribed to topic '/nmpc/status'
+[INFO] [1792903975.649587290] [rosbag2_recorder]: Subscribed to topic '/mapping_session/status'
+[INFO] [1792903975.765428706] [rosbag2_recorder]: Subscribed to topic '/local_odometry/imu'
+[INFO] [1792903975.780586139] [rosbag2_recorder]: Subscribed to topic '/local_odometry/lidar_odometry'
+[INFO] [1792903975.806486751] [rosbag2_recorder]: Subscribed to topic '/local_odometry/lidar_twist'
+[INFO] [1792903975.819908009] [rosbag2_recorder]: Subscribed to topic '/local_odometry/status'
+[INFO] [1792903975.832031853] [rosbag2_recorder]: Subscribed to topic '/local_odometry/wheel_twist'
+[INFO] [1792903976.354602568] [rosbag2_recorder]: Subscribed to topic '/tf_static'
+[INFO] [1792903976.368673016] [rosbag2_recorder]: Subscribed to topic '/tf'
+[INFO] [1792903976.500389394] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/odom'
+[INFO] [1792903976.521772466] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/steering'
+[INFO] [1792903976.539997425] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/right_encoder'
+[INFO] [1792903976.569502647] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lidar'
+[INFO] [1792903976.593779747] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/throttle'
+[INFO] [1792903976.625796467] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/left_encoder'
+[INFO] [1792903976.661859809] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/lap_count'
+[INFO] [1792903976.681646771] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/imu'
+[INFO] [1792903976.708503675] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/command_status'
+[INFO] [1792903976.722605457] [rosbag2_recorder]: Subscribed to topic '/autodrive/roboracer_1/collision_count'
+[INFO] [1792903977.880782855] [rosbag2_recorder]: Subscribed to topic '/local_odometry/filtered'
+[INFO] [1792903978.011260715] [rosbag2_recorder]: Subscribed to topic '/map'
+[INFO] [1792903978.029882754] [rosbag2_recorder]: Subscribed to topic '/pose'
+[INFO] [1792903978.031305765] [rosbag2_recorder]: All requested topics are subscribed. Stopping discovery...
+terminate called after throwing an instance of 'rosbag2_storage_plugins::SqliteException'
+  what():  Error when processing SQL statement. SQLite error (5): database is locked

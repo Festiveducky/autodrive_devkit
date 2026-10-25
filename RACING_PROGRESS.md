@@ -8,7 +8,9 @@ The user authorized integrating **Features 3-5 together** on 2026-10-24, replaci
 old driving entry point. Complete and test odometry, slow measured-speed exploration,
 and active mapping/saved-map localization together. On October 25 the user additionally
 authorized **Features 6-7 together**, with map/corridor/line images for joint review.
-Features 8-11 remain out of scope. Preserve unrelated working-tree changes. A build is not simulator
+The user subsequently authorized implementing the dynamic NMPC tracker now, including
+the speed envelope and supporting actuator calibration from Features 8-10. Feature 11
+remains out of scope. Preserve unrelated working-tree changes. A build is not simulator
 validation; record partial results and remaining gates explicitly.
 
 Selected architecture: **sensor-based LiDAR SLAM -> minimum-curvature geometric path ->
@@ -26,9 +28,9 @@ stage. Minimum curvature is a geometric objective, not proof of minimum lap time
 | 5 | SLAM Toolbox mapping, saving, localization | Yes | Build/lint, held-correction ROS regression, saved artifact checks | Yes; full loop saved and reloaded; localized drive passed | Review map/corridor and dense footprint before later racing stages |
 | 6 | Ordered track corridor and footprint clearance | Yes | 102 regressions total; standalone corridor command, build/lint | Saved-map overlay and geometry validated; route not driven | Review corridor image and assumed body/uncertainty dimensions |
 | 7 | Iterative-QP minimum-curvature path | Yes | Objective/Jacobian, safety/fallback, export/reload checks | Saved-map footprint/steering/seam validated; tracking remains future work | Review orange-line/curvature images; no racing speed profile yet |
-| 8 | Actuator and dynamic bicycle/tire identification | No | Pending | Pending | Held-out prediction improvement; established braking semantics |
-| 9 | Periodic velocity planning | No | Pending | Pending | Curvature/grip limits and braking before corners |
-| 10 | Dynamic NMPC with CasADi/IPOPT | No | Pending | Pending | Low-speed tracking, timing, failure handling, then clean faster laps |
+| 8 | Actuator and dynamic bicycle/tire identification | Partial: steering feedback calibration; tires/friction retain priors | Held-out steering fit improves yaw prediction | Low-speed sensor evidence; no tire/friction identification | Dynamic parameters are explicitly priors, not measured grip |
+| 9 | Periodic velocity planning | Yes, conservative limits | Periodic braking/acceleration and combined-grip tests | Under NMPC evaluation | Faster profiles require measured stopping/grip limits |
+| 10 | Dynamic NMPC with CasADi/OSQP real-time iteration | Yes, supervisor and isolated worker | Model, solver, input and deadline tests | Partial laps only; see current evidence below | A complete clean lap is required before raising the default pace |
 | 11 | Automatic stage gates and progressive learning | No | Pending | Pending | Evidence-based transitions and rollback to validated pace |
 
 ## Feature 1: what is implemented
@@ -917,3 +919,202 @@ silently start following this exported geometric line using the mapping controll
 Primary references: [OSQP convex QP form](https://osqp.org/docs/solver/index.html),
 [SciPy periodic cubic interpolation](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.CubicSpline.html),
 [TUM global race trajectory approaches](https://github.com/TUMFTM/global_racetrajectory_optimization).
+
+## Current iteration: speed planning and real-time nonlinear MPC
+
+This section supersedes the preceding Feature 6-7 handoff. The user authorized the
+tracker now, its velocity envelope, and supporting actuator identification. Feature 11
+remains future work. `nmpc.launch.py` selects saved-map localization and exclusive bridge
+owner `/nmpc_tracker`. It starts disabled; `/nmpc/enable` is its SetBool service.
+
+### Path choice and computation lifetime
+
+Closeness to a wall does not itself increase speed: `a_y = v^2*kappa`, so
+`v <= sqrt(a_y_limit/abs(kappa))`. Using more track width to enlarge turn radius helps;
+shifting the entire route toward a wall does not. The existing minimum-curvature line
+already uses width where it reduces curvature. Its clearance margins are unchanged.
+
+The geometric path is calculated **once offline**, then loaded from `path.npz`. Map
+distance field, spline/arc lookup, speed envelope and symbolic model derivatives are
+prepared once at startup. Online MPC updates only a short control sequence and predicted
+motion along that fixed line. There is one SLAM Toolbox instance in **localization**
+mode; no second mapper or repeated racing-line optimization runs in the control loop.
+The gap follower remains available for mapping; it is not an additional racing driver.
+
+### Feature 8: measured steering; explicit remaining priors
+
+`scripts/identify_steering.py` uses scan-odometry displacement and heading, without
+ground truth. In a low-slip window, `delta = atan(L*r/v)` gives an effective wheel
+angle. A chronological 70/30 split fits `delta/steering_feedback`. In the earlier
+close-gap recording, 98 excited windows give factor **0.9724**, relative median spread
+**1.42%**, held-out yaw-rate RMSE **0.026 rad/s**, versus **0.254 rad/s** using 0.52
+as the feedback conversion. Overlapping windows are not independent experiments.
+
+**Feedback and command units differ:** `delta_measured = 0.97*feedback`, whereas
+`command_normalized = delta_requested/0.52`. An early live implementation incorrectly
+used the feedback factor for the command as well; this was corrected. Command/feedback
+recording indicates about 0.15 s transport delay, separately from short steering lag.
+
+Mass, inertia, tire cornering stiffness and friction remain configurable **priors**.
+Friction 0.6 is not a measured track coefficient. Zero throttle means coasting; negative
+throttle is not used as a brake. Coasting deceleration 0.25 m/s^2 is provisional. Full
+Feature 8 identification remains incomplete; low-speed steering agreement does not
+establish high-speed tire behavior or available grip.
+
+### Feature 9: periodic speed envelope
+
+`racing_reference.py` keeps geometry and timing separate. At arc length `s`:
+`v_cap = min(pace, sqrt(min(a_y_limit, eta*mu*g)/max(abs(kappa), epsilon)))`.
+Forward/backward passes enforce `v_next^2 <= v^2 + 2*a_accel*ds` and
+`v^2 <= v_next^2 + 2*a_coast*ds`. Available longitudinal acceleration also respects
+`a_x^2 + a_y^2 <= (eta*mu*g)^2`, using conservative endpoint speed/curvature.
+Repeated **periodic** passes propagate braking across the lap seam, before a corner.
+
+Initial pace is 0.6 m/s, lateral cap 0.8 m/s^2, and nominal grip reserve `eta=0.5`.
+A 1.5 m/s pace is a ceiling, not a demand through every corner: this line's peak
+curvature alone limits speed to approximately 1.16 m/s with that lateral cap.
+These are feasible conservative profiles under assumed limits, not a measured optimum.
+
+### Feature 10: model, control objective and real-time iteration
+
+CoM state is `[X,Y,psi,v_x,v_y,r,delta]`; controls are desired speed and front steering
+angle. Path/localization refer to the rear axle. Conversions are
+`p_COM = p_rear + l_r*[cos(psi),sin(psi)]` and `v_y_COM = v_y_rear + l_r*r`.
+Tracking cost and footprint checks convert back to the rear axle.
+
+Dynamic bicycle slip angles are
+`alpha_f = delta - atan2(v_y+l_f*r, sqrt(v_x^2+epsilon^2))`,
+`alpha_r = -atan2(v_y-l_r*r, sqrt(v_x^2+epsilon^2))`.
+Forces saturate smoothly as `F_y = mu*F_z*tanh(C_alpha*alpha/(mu*F_z))`, with a
+longitudinal grip reserve. Lateral/yaw dynamics are
+`dv_y = (F_yf*cos(delta)+F_yr)/m - v_x*r` and
+`dr = (l_f*F_yf*cos(delta)-l_r*F_yr)/I_z`.
+
+At low speed, `w = v_x^2/(v_x^2+v_blend^2)` blends toward kinematic targets
+`r = v_x*tan(delta)/L`, `v_y_COM = l_r*r`. The acceleration constraint uses the same
+blend. Scan-derived lateral velocity is poorly observable at walking speed, so its
+rear-axle contribution is attenuated by this weight. Twist filtering uses 0.15 s.
+These are low-speed modeling assumptions; they do not prove that sideslip is zero.
+
+Longitudinal prediction uses a bounded speed servo with separate acceleration/coasting
+limits; steering has first-order lag. RK4 substeps are at most 0.05 s. Published-command
+history predicts forward through packet age, solve time and actuator transport delay,
+so the optimizer targets the state when its command can actually reach the car.
+
+The initial full IPOPT multiple-shooting implementation (`nonlinear_mpc.py`) often spent
+180-220 ms on a solve. It is retained for offline comparison, not used by the live worker.
+`realtime_mpc.py` performs a **real-time nonlinear MPC iteration** instead:
+
+1. Roll out the nonlinear model with the shifted previous control sequence.
+2. Evaluate prebuilt analytic Jacobians: `dx_next = A*dx + B*du`.
+3. Condense state increments into the 30 control increments for 15 steps of 0.1 s.
+4. Solve one sparse Gauss-Newton QP with OSQP, within a trust region.
+5. Re-roll out candidate controls in the nonlinear model; backtrack and validate all
+   constraints and filled-body clearance. A failed candidate cannot become a command.
+
+The objective penalizes lateral/longitudinal path error, wrapped heading error, speed,
+lateral velocity, steering away from feed-forward `atan(L*kappa)`, and command changes;
+terminal tracking is weighted more strongly. Constraints cover steering and its rate,
+speed-command acceleration/coasting, speed, combined grip and body/map clearance.
+Nine footprint locations linearize conservative SDF constraints in the QP. A filled
+rectangle is checked on every nonlinear predicted pose before acceptance. Required
+runtime margin is 0.06 m safety plus 0.10 m localization allowance; the offline planner
+adds sampling reserves. Sampled checks are not a continuous swept-volume proof.
+
+One SQP step is a bounded local improvement, not a globally solved minimum-time problem.
+CasADi batches nonlinear rollout, derivative and grip evaluations; map gradients are
+batched across the horizon. General-purpose full-NLP iteration is removed from the
+live cycle. `scripts/benchmark_mpc.py` reproduces timing against a different kinematic
+plant; it never publishes ROS commands and is not a substitute for Unity testing.
+
+### Supervision and remaining acceptance gates
+
+The optimizer runs in a separate process. Nonfinite inputs, violated bounds, residuals
+above 0.001, insufficient filled-body clearance, late results or old enable generations
+cannot renew a command lease. One failed solve may retain the prior validated command
+only through its original bounded lease; three failures latch a stop. A hard worker
+timeout terminates it. The independent bridge watchdog still expires if publication
+stops or another command publisher appears. Disable, collision/reset or odometry epoch
+change also stops the controller. Fresh scans/steering/odometry and healthy frozen-map
+localization are required. Excessive path/heading error or low clearance stops it.
+
+Timestamped LiDAR returns inside previously free map space are checked against a
+stopping-distance route preview. Known map walls are already constrained by MPC. This
+is a stopping supervisor, not online obstacle avoidance. Unknown map cells stay blocked.
+No simulator world pose or ground-truth odometry enters the controller.
+
+Automated checks include periodic braking and grip reserve, yaw/projection wrapping,
+finite standstill dynamics, reflection symmetry, no reverse from coasting, real
+constrained solver output, malformed inputs and worker timeout termination. A complete
+clean lap, corner/seam tracking, stopping and timing under concurrent localization are
+required before raising default pace. Dynamic tire/grip identification remains a
+separate completion gate even if a slow lap succeeds.
+
+### Evidence and operating limits from this iteration
+
+- Automated: **118 regression tests passed**, including actual ROS transport tests and
+  the real IPOPT/RTI solver checks; focused lint and staged package build passed.
+- Live initial full-NLP solves were approximately 180-220 ms. The first RTI version
+  measured 29.9 ms median / 56.9 ms p95 in the latest partial Unity run. A 103 ms outlier
+  was rejected; deadline misses and nonlinear infeasibility are logged separately.
+- Profiling removed repeated OSQP backend discovery, batched Gauss-Newton matrix assembly
+  and vectorized body constraints. The latest **numerical** 100-step cross-model bench
+  measured **17.7 ms median / 24.2 ms p95 / 27.5 ms maximum**, with zero rejected results.
+  Final distance to line was 0.0037 m; last-20 mean 0.0103 m. This bench ran beside the
+  idle localization stack, but is not a moving-Unity timing or tracking guarantee.
+  Evidence: `diagnostics/nmpc_benchmark_batched/benchmark.json` and `.jsonl`.
+- Timing target and hard rejection threshold are distinct: expected solve time 0.03 s,
+  hard limit 0.08 s, plus independent worker/bridge watchdogs. A feasible late iterate
+  can seed the next optimization but never becomes an actuator command.
+- Steering authority is capped at 0.35 rad during validation; the saved route requires
+  at most about 0.195 rad. Both command and measured-angle conversions are tested.
+- The QP includes the nearest **filled-body** point at each horizon pose in addition to
+  the nine regular footprint samples, with 0.01 m interior linearization reserve after
+  the initial pose. Post-solve filled-body checks remain mandatory.
+- Stop recovery now records the actual published coasting request in command history,
+  rather than retaining the preceding solver speed target. A supervisor transition
+  invalidates pending results from the previous control generation. A regression checks
+  that zero throttle used for a supervisor stop differs from healthy PI coasting at a
+  nonzero speed target.
+
+Actual-travel plots now use simulator ground truth **only in the evaluator**, transformed
+by one fixed initial-pose SE2 alignment. No whole-trajectory fitting hides drift, and
+the controller receives none of these ground-truth data. Green dashed curves show
+sensor localization separately from blue actual travel and orange planned geometry.
+
+Longest earlier partial test: `diagnostics/nmpc_20261025T050544Z/rti_clean_drive/`.
+It covered approximately half the route without collisions, then stopped; no lap was
+completed. Moving actual-travel distance-to-line RMS was **0.0731 m**, p95 **0.1384 m**,
+including the initial roughly 0.31 m join from the reset position. Localized tracking
+RMS was 0.0599 m. The difference is visible in the right turn and must not be described
+as centimeter-accurate physical tracking merely because the localized trace looks close.
+
+Images: `actual_vs_planned.png` (full route and the traveled portion),
+`right_turn_tracking.png` (corner detail), `tracking.png` (speed/error history),
+and `speed_profile.png`. A later partial run with the tighter steering bound is in
+`diagnostics/nmpc_20261025T051721Z/rti_jitter_lap/` and has the same image/report names.
+Its actual-travel RMS was 0.0781 m and p95 0.1589 m; it also stopped before a complete lap.
+
+**0.6 m/s is a deliberate test pace, not a racing optimum.** The current 0.8 m/s^2
+lateral cap and 2 m/s software ceiling are validation limits. For this 32.6865 m line,
+a 5 s lap requires about **6.54 m/s average**; 4.5 s requires **7.26 m/s average**.
+Those times are impossible under the current caps. They require retiring these bounds
+after measured actuator, braking and grip identification, higher-speed model validation,
+and checking command/sensor transport latency. The measured roughly 150 ms
+command-to-feedback lag is separate from solver time; its split between actuator,
+transport and measurement timing is not yet independently identified.
+
+**Remaining gate:** a clean complete lap is not yet validated. Earlier tests exposed
+transient map/odometry disagreement and new-obstacle/health stops, including inconsistent
+predictions during stop recovery. Do not erase these rejections or raise throttle to
+hide them. Inspect the new generation/history fix in a bounded drive, correlate any
+remaining rejection with raw scan, map correction and actual travel, then validate a
+full lap and controlled stop before increasing pace. Tire/friction identification and
+the user's roughly 5 s racing objective remain unfinished.
+
+Final recovery probe (`rti_history_lap`) could not start: conservative filled-body
+clearance at its stopped pose was **0.1098 m**, below the **0.1600 m** tracking margin.
+This is an infeasible initial-state constraint, not slow computation (probe median
+24.6 ms). The controller now rejects arming from such a pose with an explicit
+reset/relocalize message rather than repeatedly trying infeasible QPs. A fresh-reset
+lap after the final history/generation fix remains pending. Leave the car disabled.

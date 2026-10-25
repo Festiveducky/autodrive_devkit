@@ -48,3 +48,5 @@
 [autodrive_bridge-1] [INFO] [1792900136.611623913] [autodrive_bridge]: Command gate: enabled=False owner=None reason=publisher does not match configured command_owner
 [autodrive_bridge-1] [INFO] [1792900136.648942702] [autodrive_bridge]: Command gate: enabled=True owner=/mapping_controller reason=fresh exclusive command pair
 [ekf_node-3] Failed to meet update rate! Took 0.11882571999999999579seconds. Try decreasing the rate, limiting sensor output frequency, or limiting the number of sensors.
+[local_odometry_node-2] [INFO] [1792903408.786621109] [local_odometry_node]: Odometry reset complete; epoch=1
+[localization_slam_toolbox_node-4] W1025 04:43:28.919010    79 preprocessor.cc:62] Specified options.num_threads: 50 exceeds maximum available from the threading model Ceres was compiled with: 4.  Bounding to maximum number available.

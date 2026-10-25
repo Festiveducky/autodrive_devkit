@@ -1,0 +1,15 @@
+{
+  "samples": 1827,
+  "duration_s": 104.95395805000044,
+  "moving_samples": 494,
+  "moving_error_rmse_m": 0.059922579059415684,
+  "moving_error_p95_m": 0.10584725146962444,
+  "peak_speed_m_s": 0.8645776241998506,
+  "collision_change": 0,
+  "lap_change": 0,
+  "final_control_reason": "disabled by request",
+  "evaluation_frame": "sensor-only map localization; not independent ground truth",
+  "actual_travel_error_rmse_m": 0.07306504062575453,
+  "actual_travel_error_p95_m": 0.13844198993313106,
+  "ground_truth_alignment": "one initial-pose SE2 alignment, never fitted to path"
+}

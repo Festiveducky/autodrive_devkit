@@ -1,0 +1,12 @@
+{
+  "steps": 100,
+  "invalid_results": 4,
+  "time_p50_p95_max_s": [
+    0.03240449000031731,
+    0.046100671399335616,
+    0.05642391299988958
+  ],
+  "final_error_m": 0.014638870973706723,
+  "last_20_mean_error_m": 0.008075919455208438,
+  "evidence": "numerical cross-model bench; not Unity"
+}

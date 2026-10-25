@@ -1,0 +1,2 @@
+# Install after the ROS image's existing NumPy/SciPy dependencies.
+casadi>=3.6,<4

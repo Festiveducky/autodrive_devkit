@@ -1,0 +1,31 @@
+nmpc_tracker:
+  ros__parameters:
+    pace: 0.6
+    horizon: 15
+    dt: 0.10
+    # Vehicle/tire/grip values are priors, not claimed as identified parameters.
+    mass: 3.5
+    inertia: 0.06
+    lf: 0.165
+    lr: 0.165
+    front_stiffness: 40.0
+    rear_stiffness: 40.0
+    friction: 0.6
+    blend_speed: 1.0
+    steering_time_constant: 0.05
+    actuator_delay: 0.15
+    speed_time_constant: 0.4
+    acceleration: 0.6
+    coast_deceleration: 0.25
+    maximum_speed: 2.0
+    # This route needs at most ~0.195 rad. Reserve correction authority without
+    # requesting maximum-lock turns while the tire model is still provisional.
+    steering_limit: 0.35
+    # Commands are normalized; feedback is a wheel-angle value, NOT normalized.
+    steering_gain: 0.52
+    steering_feedback_gain: 0.97
+    steering_rate: 1.5
+    solve_deadline: 0.08
+    prediction_solve_time: 0.03
+    sensor_timeout: 0.3
+    maximum_tracking_error: 0.65

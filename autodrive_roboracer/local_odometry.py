@@ -236,7 +236,7 @@ class WheelTracker:
             return None
         if previous:
             dt = stamp - previous[0]
-            if 0.005 <= dt <= 0.3:
+            if 0.001 <= dt <= 0.3:
                 self.rates[key] = (stamp, (raw - float(previous[1])) / dt)
             else:
                 self.rates.pop(key, None)
@@ -254,6 +254,28 @@ class WheelTracker:
         return None if any(v is None for v in values) else float(sum(values) / 2)
 
 
+def aligned_motion_speeds(wheels, poses, scale, stamp, window=.1, maximum_age=.2):
+    """Compare encoder and scan displacement over the SAME physical-time window.
+
+    A packet-level zero scan increment is not a zero average wheel speed. Missing
+    brackets produce no comparison, not a fabricated stationary observation.
+    """
+    if scale is None or not poses.samples:
+        return None
+    end = min(stamp, poses.samples[-1][0])
+    start = end-window
+    if stamp-end > maximum_age:
+        return None
+    a, b = poses.at(start, extrapolation=0), poses.at(end, extrapolation=0)
+    pairs = [(history.at(start, extrapolation=0), history.at(end, extrapolation=0))
+             for history in wheels.history.values()]
+    if a is None or b is None or any(x is None or y is None for x, y in pairs):
+        return None
+    wheel_speed = float(sum(y-x for x, y in pairs)/len(pairs))*scale/window
+    scan_speed = float(motion_velocity(compose(inverse(a), b), window)[0])
+    return wheel_speed, scan_speed
+
+
 class EncoderScale:
     """Robust metric calibration from LiDAR displacement, never simulator pose."""
 
@@ -265,6 +287,8 @@ class EncoderScale:
         self.window = deque()
         self.candidates = deque(maxlen=60)
         self.relative_spread = None
+        self.restored_scale = None
+        self.candidate_accepted = False
 
     def observe(self, dt, raw_delta, motion):
         """Fit only steady forward segments; uncertain scale stays unavailable."""
@@ -293,10 +317,33 @@ class EncoderScale:
         data = np.array(self.candidates)
         median = float(np.median(data))
         self.relative_spread = float(np.median(np.abs(data - median)) / median)
+        if self.restored_scale is not None:
+            # A noisy/slipping window is evidence against its proposed update,
+            # not evidence that a previously validated geometric conversion vanished.
+            self.candidate_accepted = (self.relative_spread <= .05
+                                       and abs(median/self.restored_scale-1) <= .10)
+            if self.candidate_accepted:
+                self.scale = median
+            return
         if self.relative_spread < 0.15:
             self.scale = median
         else:
             self.scale = None
+
+    def restore(self, calibration):
+        """Restore an explicit sensor-only calibration while retaining online refinement."""
+        if self.configured:
+            raise ValueError('choose configured encoder scale or a calibration file')
+        value = calibration.get('meters_per_encoder_unit')
+        spread = calibration.get('relative_median_spread')
+        if (calibration.get('source') != 'lidar_only'
+                or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or not 1e-5 < value < 1
+                or not isinstance(spread, (int, float)) or not math.isfinite(spread)
+                or not 0 <= spread <= .05):
+            raise ValueError('encoder calibration must be LiDAR-derived with <=5% relative spread')
+        self.scale, self.relative_spread = float(value), float(spread)
+        self.restored_scale = self.scale
 
 
 def twist_covariance(motion, covariance, mount, dt):

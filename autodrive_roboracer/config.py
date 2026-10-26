@@ -57,6 +57,7 @@ pub_sub_dict = AttrDict({
     'publishers': [
         {'topic': '/autodrive/roboracer_1/throttle', 'type': Float32, 'name': 'pub_throttle'},
         {'topic': '/autodrive/roboracer_1/steering', 'type': Float32, 'name': 'pub_steering'},
+        {'topic': '/autodrive/roboracer_1/steering_state', 'type': JointState, 'name': 'pub_steering_state'},
         {'topic': '/autodrive/roboracer_1/left_encoder', 'type': JointState, 'name': 'pub_left_encoder'},
         {'topic': '/autodrive/roboracer_1/right_encoder', 'type': JointState, 'name': 'pub_right_encoder'},
         {'topic': '/autodrive/roboracer_1/ips', 'type': Point, 'name': 'pub_ips'},

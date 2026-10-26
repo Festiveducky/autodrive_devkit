@@ -1,8 +1,0 @@
-{
-  "roboracer_1": [
-    "odom"
-  ],
-  "odom": [
-    "map"
-  ]
-}

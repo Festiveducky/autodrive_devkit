@@ -166,6 +166,35 @@ class InputTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             EncoderScale(-1)
 
+    def test_restored_sensor_calibration_still_learns_from_new_motion(self):
+        scale = EncoderScale()
+        scale.restore(dict(source='lidar_only', meters_per_encoder_unit=.0041,
+                           relative_median_spread=.01))
+        self.assertAlmostEqual(scale.scale, .0041)
+        self.assertFalse(scale.configured)
+        for _ in range(40):
+            scale.observe(.05, 10, [.04, 0, 0])
+        self.assertAlmostEqual(scale.scale, .004)
+        with self.assertRaises(ValueError):
+            scale.restore(dict(source='lidar_only', meters_per_encoder_unit=.004,
+                               relative_median_spread=.3))
+        with self.assertRaises(ValueError):
+            EncoderScale(.004).restore(dict(source='lidar_only', meters_per_encoder_unit=.004,
+                                            relative_median_spread=.01))
+
+    def test_restored_scale_rejects_drift_but_accepts_consistent_refinement(self):
+        scale = EncoderScale()
+        scale.restore(dict(source='lidar_only', meters_per_encoder_unit=.004,
+                           relative_median_spread=.01))
+        for _ in range(60):
+            scale.observe(.05, 10, [.08, 0, 0])
+        self.assertEqual(scale.scale, .004)
+        self.assertFalse(scale.candidate_accepted)
+        for _ in range(140):
+            scale.observe(.05, 10, [.041, 0, 0])
+        self.assertAlmostEqual(scale.scale, .0041)
+        self.assertTrue(scale.candidate_accepted)
+
     def test_inconsistent_new_scale_evidence_withholds_wheels(self):
         scale = EncoderScale()
         for _ in range(40):

@@ -1,6 +1,59 @@
 # Racing implementation progress
 
-Last updated: 2026-10-25. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
+Last updated: 2026-10-26. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
+
+## Latest checkpoint: pace and localization
+
+- **Latest result: duplicate-time stop bug fixed; high-speed turn response unresolved.**
+  A recorded `dt=0` timer callback reset the speed PI reference and caused repeated
+  throttle cuts. This is fixed and covered by regressions. The subsequent 1.05 run
+  had no moving throttle cuts before the final stop, but still collided at 4.5 m/s.
+  Both 1.05 and 1.1 still collided at 4.5 m/s. The final audit verifies actual heading
+  response falls despite increased steering feedback, before the stop/throttle cut.
+  The actual Windows build's serialized WheelCollider friction curve drops from
+  peak 1.0 to sliding 0.5; this strongly supports a slip/nonlinear-response explanation,
+  but live per-wheel slip and runtime overrides were not observed. See final section.
+  Car disabled. Source `config/racing_tracking.yaml` restored to the retained 4 m/s,
+  1.0 feedforward, 0.25 s lookahead comparison profile. Runtime remains the stopped
+  1.1 trial until explicitly replaced; its exact YAML is archived with the recording.
+  All **198 functional tests** passed before the latest small readiness-status
+  change; its targeted checks and package build also passed. Latest runtime pointer:
+  `/tmp/pace_run_dir` (`pace_steering_timestamp_20261026T121507Z`).
+- **Rejected earlier experiments:** The user rejected the new
+  corner-speed profile because its braking was too abrupt. That candidate is archived
+  as `pace_sim_time_20261026T001923Z/rejected_turn_profile.yaml`, not installed as a
+  default. Instantaneous yaw-rate feedback also oscillated and is disabled. See the final
+  section for equations, test gates and current evidence. Do not reapply the rejected
+  braking profile as the overshoot solution.
+
+- **Current goal: 5 s simulator laps**, smooth turns and no stop for a single rejected
+  localization. Best time-corrected clean rolling lap so far: **8.2857 s at 4 m/s**;
+  the following 4.5 m/s segment collided, so that whole trial is not collision-free.
+- **Use physics-time mode.** The old wall-stamped speed evidence below does not prove
+  physical simulator speed. The verified clock/speed audit and startup are documented
+  in the latest sections and runbook. Speedometer is evaluation-only.
+- Current candidate includes a measured 0.065 s / 0.03 s steering delay/response,
+  bounded localization recovery, and a robust recent-displacement scan-motion seed.
+  A held-out understeer fit and LiDAR timing offset were rejected, not applied.
+- Latest functional checks: **183 passed**. Replaying the failed 2.5 m/s frontend
+  went from two rejected matches to zero; live `drive_robust` is the next gate.
+- Runtime/session pointer is `/tmp/pace_run_dir` in `roboracer-feature1-live`.
+  Do not run builds, fits or numerical benchmarks while driving. The old checkpoint
+  bullets below are historical context, superseded by this one and the final sections.
+
+- Retained: continuous raw-scan localization prior, coherent map-pose control state,
+  calibrated-wheel ICP initialization/fallback, and guarded encoder-scale refinement.
+- Rejected: the later identical-scan suppression experiment (`drive_unique_scan`)
+  stopped at 2 m/s; its production code and test were removed. Do not restore it
+  based only on its earlier synthetic-test success. Historical notes below document it.
+- Best recorded rolling simulator lap: **11.3189 s**; 6-7 s is not achieved.
+  A subsequent ladder completed the 4 m/s stage, peak 4.1895 m/s, ten crossings,
+  no collisions, but included brief measurement pauses and slower lap times.
+- Car disarmed. Saved path, physical clearance and steering limits unchanged.
+  Pure pursuit remains the comparison controller; no claim of a faster validated MPC.
+- Next work: replay the fast-turn map-innovation failures and wheel-speed/coast
+  cycles. A reset-start localization check is required before another driving trial.
+  Encoder calibration is learned within bounds; friction/tire learning is still pending.
 
 ## Working agreement and architecture
 
@@ -1118,3 +1171,1011 @@ This is an infeasible initial-state constraint, not slow computation (probe medi
 24.6 ms). The controller now rejects arming from such a pose with an explicit
 reset/relocalize message rather than repeatedly trying infeasible QPs. A fresh-reset
 lap after the final history/generation fix remains pending. Leave the car disabled.
+
+## Pace optimization iteration (2026-10-25, active)
+
+User instruction: maximize tested pace and optimize runtime/tracking first. Keep the
+saved geometric route unchanged until approximately 6-7 s laps are achieved, unless
+the route itself is demonstrated to be the bottleneck. No geometric path optimization
+has been run in this iteration. New velocity envelopes and local MPC predictions are
+separate from the saved `path.npz`.
+
+### Baseline and controlled experiments
+
+The final previous tracker, restarted from Reset, completed a **1.0 m/s lap with zero
+collisions** and no intermediate health/obstacle stops. Output:
+`diagnostics/pace_20261025T054759Z/pace_1_0/`. Completion was reported as
+`lap completed plus closure overlap`; the recording included 5 seconds of stopping.
+Unity's first lap timer included time standing at the start (78.8283 s), so it must not
+be presented as a rolling racing lap time. `validate_mapping.py` now records current,
+last and best simulator lap times, supports multiple consecutive laps with `--laps`,
+and terminates promptly after controller faults/external experiment stops.
+
+`summarize_pace.py` separates consecutive rolling crossings from the first standing-time
+lap and reports wall-clock crossings, official simulator times, collision deltas,
+tracking/speed and solver statistics. Runtime tuning profiles are saved with each
+recording. A higher requested pace is not automatically a validated faster lap.
+
+### Fixes needed for faster tracking
+
+1. **Reachable reference timing.** Previously the preview advanced at target speed even
+   at standstill. It now starts with measured speed and the previous speed command,
+   uses the acceleration/coasting-limited speed response, and includes queued input
+   delay. The speed objective still requests the full feasible envelope; only its
+   spatial phase advances at physically reachable motion:
+   `s_next = s + (v + v_next)*dt/2`. This prevents an unattainable launch reference.
+2. **Explicit delayed inputs inside MPC.** The state is extrapolated from sensor time
+   to current time only. Earlier future-actuation extrapolation could move the safety
+   supervisor into an uncertain future pose and produce false current-clearance stops.
+   Queued commands now enter the horizon itself. For delay `D=(d+f)*dt`, the effective
+   control is `(1-f)*u[k-d] + f*u[k-d-1]`, using timestamped already-published commands
+   for negative indices. State sensitivities and grip checks use the same delayed
+   inputs. The delay includes the expected solve interval, separately from measured
+   transport/response lag. It is still a provisional timing model.
+3. **Kinematic model option.** The low-speed steering calibration is better grounded
+   than the unlearned tire stiffnesses. `model_mode=kinematic` predicts rear-axle
+   no-slip motion: `psi_dot = v*tan(delta)/L`, expressed at the CoM with
+   `v_y_COM = l_r*psi_dot`. The nonlinear steering lag, speed servo, input queue,
+   friction-circle limit and full-body constraints remain. The blended dynamic model
+   is retained for identification/comparison. High-speed sideslip can invalidate the
+   kinematic approximation; successful fast laps, not its simplicity, establish use.
+4. **Soft uncertainty buffer, hard physical clearance.** The conservative profile
+   still enforces the full 0.06 m safety + 0.10 m localization margin. The experimental
+   racing profile may spend up to 0.08 m of the localization allowance, with a strong
+   quadratic/linear slack penalty. Preferred margin remains 0.16 m; hard conservative
+   SDF body clearance is 0.08 m. Physical safety allowance is never spent. Constraints
+   are `d_body + slack >= preferred`, `d_body >= hard`, and `0 <= slack <= 0.08`.
+   This permits steering back into the preferred corridor instead of making a known,
+   physically recoverable initial state mathematically infeasible. The unchanged SDF
+   also subtracts its map-grid uncertainty bound. Logs report preferred-margin use;
+   a physical clearance violation is still rejected. This is an explicit simulation
+   racing tradeoff, not evidence that localization uncertainty disappeared.
+5. **Constant-cost obstacle preview.** The old checker generated dense car bodies
+   across the entire braking distance, becoming increasingly expensive with `v^2`.
+   The new checker queries finite LiDAR returns against the precomputed route tree
+   and a conservative body/curvature-inflated tube. Arc-distance checks handle the
+   seam and a stopping distance longer than a lap without repeating the loop.
+   Runtime work is bounded by the LiDAR return count. It remains a stop checker.
+6. **Midpoint validation.** Candidate bodies are now checked at nonlinear model
+   midpoints as well as shooting nodes. A regression verifies rejection of an
+   obstacle between two otherwise collision-free high-speed node footprints.
+7. **QP accuracy and recovery.** ADMM penalty/adaptation and polishing were tuned on
+   the recorded failing launch. Most solves remain short; a cold QP may use 20 ms.
+   One additional linearization is allowed for a small feasibility defect within the
+   original solve deadline. No result bypasses nonlinear hard-clearance validation.
+
+### Pace experiment controls and remaining identification
+
+The old 2 m/s racing ceiling is removed; 12 m/s is configuration/model capacity, not an
+automatic speed request. The mapping controller retains its 2 m/s default ceiling.
+Pace, lateral acceleration, grip fraction, throttle cap/rise and model parameters are
+explicit configuration. `controller_config` selects a saved tuning YAML at launch.
+
+The tracker accepts live `pace` increases of at most 0.5 m/s while healthy, preserving
+the path object and speed-loop state. Decreasing pace or changing model parameters
+requires disabling/restarting as appropriate. `ramp_pace.py` is a bounded experiment,
+not a mission-state machine: it never arms the car or publishes actuators. It joins
+gently, asks for two lap crossings and sufficient distance per stage, and requires
+stable current tracking before each increase. Faults or a sustained health pause stop
+the experiment. `restart_racing_controller.sh` verifies the explicit PID before
+replacing only the driver, preserving localization and exclusive ownership.
+
+The experimental YAML uses generous **assumed** grip/lateral ceilings so progressive
+pace trials can discover practical tracking limits. A configured friction value of
+3.0 is not a measured coefficient. Achieved lateral acceleration is a lower-bound
+observation, not identification of peak friction. Coast/acceleration and tire response
+still require recorded-data validation. Do not label the fastest requested setting
+as the fastest clean setting; retain the best demonstrated lap and its complete YAML.
+
+### Current-time state correction and next simulator gate
+
+The 1.5 m/s experiment completed a circuit but developed steering oscillation on the
+next straight and stopped without a collision. It does **not** validate sustained
+1.5 m/s racing. The latest launch from that stopped, displaced pose was also rejected;
+a reset to the start is required before evaluating the correction below.
+
+The controller previously combined an old odometry pose with the newest steering
+sample, then extrapolated them together. This introduces a phase error into feedback:
+`x(t + age) = integrate(x(t), delta(t), applied_command_history)` requires steering
+at the same initial time as the pose. A timestamped steering buffer now interpolates
+that historical angle, propagates the pose with already-issued commands, and refreshes
+the steering state at current time. No future sample is retroactively inserted into
+an old state. A second defect rounded every extrapolation interval up to 25 ms; the
+last RK4 step now uses its actual remaining duration, including submillisecond ages.
+
+The EKF now predicts to current time and retains 0.5 s of state history so delayed
+scan poses can be fused by rolling back and replaying measurements. These are the
+documented `predict_to_current_time`, `smooth_lagged_data`, and `history_length`
+options in the [ROS Humble filter implementation](https://github.com/cra-ros-pkg/robot_localization/blob/humble-devel/src/ros_filter.cpp).
+A real C++ EKF transport regression uses delayed synthetic pose/velocity packets and
+checks current output age and position accuracy. Together with the MPC and pace tests,
+31 targeted checks passed before deployment. This establishes software behavior;
+fresh simulator laps must establish whether it fixes the oscillation.
+
+The geometry remains unchanged: path SHA256
+`D47B2393CFE6FDE1418AA3CDE14C1534E2EFB926519CDD8DC27E82754978ECC8`.
+Next step: test the geometric tracking comparison described below on the same path.
+The 6–7 s lap goal remains unachieved and unvalidated.
+
+### Latest bug fixes and comparison (2026-10-25)
+
+- The EKF's output timestamps were fresh, but its yaw estimate resisted rapid changes.
+  A recorded maneuver had raw scan yaw RMS error 0.0037 rad versus fused yaw 0.0383 rad,
+  peak 0.195 rad. Increasing yaw/rate process noise reduced replay RMS to 0.0157 rad.
+  A separate full-lap replay scored 0.0345 m position RMS, 0.0178 rad yaw RMS, peak
+  0.0768 rad. Process noise is model uncertainty, not permission to claim precise IMU
+  measurements: `P_prediction = F P F^T + Q`; larger yaw/rate Q lets a credible new scan
+  correct a changing heading sooner. A new real-EKF reversal regression checks this.
+- The first MPC input change used the 0.10 s shooting interval despite the 0.05 s
+  command timer. It now uses `control_period`; later horizon changes use `dt`.
+  Thus the first steering change is bounded by `steering_rate * 0.05`, not twice that.
+- Rapid steering fits in a short bag suggest approximately 0.16–0.17 s receipt-to-
+  feedback delay, feedback gain around 0.49 per normalized command, and a shorter
+  response pole than the old prior. These are provisional fits, not full dynamics
+  identification. The damped trial used command gain 0.48, steering pole 0.02 s,
+  steering rate 1 rad/s, and greater input-change cost. RK4 now resolves a quicker
+  steering pole instead of integrating it with an inaccurate large step.
+- `responsive_drive` reached the first bend at 1.5 m/s but collided after infeasible
+  MPC results and a coasting stop. `damped_drive` completed one circuit, collision
+  delta zero, then stopped on circuit two after a pause and infeasible predictions.
+  Peak filtered speed was 1.78 m/s; tracking RMS 0.055 m, actual-travel RMS 0.085 m
+  under one initial-pose alignment. No consecutive rolling lap time was established.
+  The damped run's solve median/p95/max were 38/60/116 ms: deadlines still matter.
+- A position/velocity process-noise comparison improved a 22 s replay from 0.0384 m
+  to 0.0319 m position RMS, but worsened peak yaw error. **Not deployed**: this does
+  not justify another live tuning change.
+
+`tracking_backend=pure_pursuit` is an explicit comparison using the same frozen path,
+localization, measured-speed PI, bridge watchdog, current-body and obstacle guards.
+It creates no optimizer process. The target arc distance is `0.6 + 0.35*v` metres;
+with rear-frame target `(x_t,y_t)`, curvature is `2*y_t/(x_t^2+y_t^2)` and steering is
+`atan(wheelbase * curvature)`. Steering and speed requests retain rate limits.
+This circle construction follows constant-radius sections exactly with perfect state;
+longer lookahead smooths noise but can cut curvature transitions. It has no MPC future
+footprint constraint, so a comparison lap and progressively raised limits are still
+required. A delayed, noisy numerical circle regression passes; that is not Unity proof.
+MPC remains available as the default backend for controlled comparison.
+
+### Requested parameter learning across laps — recorded plan, not active
+
+The user requested automatic parameter learning on 2026-10-25, explicitly permitting
+deferral while bugs are being fixed. Do not let an estimator absorb timing bugs or
+incorrect units as learned vehicle dynamics. Implement this next once repeated clean
+laps and stable sensor/control timestamps are available; the current trial parameters
+remain saved, explicit priors. This adds parameter adaptation to Feature 8; it does
+not claim Feature 11's full mission state machine is implemented.
+
+1. **Identify per lap, apply between laps first.** Keep synchronized command, feedback,
+   encoder, LiDAR motion, IMU, slip/quality flags and collision/reset epochs. Fit steering
+   gain/delay/time constant, throttle-to-speed response, acceleration and zero-throttle
+   deceleration. Use actual sample intervals, not an assumed ROS callback frequency.
+   For example `delta_next = exp(-dt/tau)*delta + (1-exp(-dt/tau))*g*u(t-delay)`.
+   Fit delay on a bounded grid and the other parameters using robust regression.
+   Coasting samples must actually have zero throttle and exclude collision/reset data.
+2. **Require excitation and held-out laps.** Straight steady motion cannot identify
+   steering gain or grip. Require enough turns and acceleration/coasting transients,
+   inspect confidence intervals and residual autocorrelation, and evaluate candidates
+   on separate complete laps. Splitting adjacent overlapping windows is insufficient.
+   Retain priors for unidentifiable parameters rather than inventing values.
+3. **Bound updates and retain rollback.** Save a versioned model plus source bag hashes,
+   units, fit uncertainty and held-out error. Activate a bounded update only between
+   laps after validation, then compare prediction residuals on another lap. Regressing
+   residuals, tracking or clearance restore the last validated model and pace.
+4. **Online refinement later.** Recursive least squares can update identifiable linear
+   coefficients with forgetting: `K=P*phi/(lambda+phi^T*P*phi)`,
+   `theta=theta+K*(measurement-phi^T*theta)`,
+   `P=(P-K*phi^T*P)/lambda`. Gate updates on sensor health, excitation and valid timing;
+   project parameters onto physical bounds. This is cheap, but biased inputs/noisy
+   regressors can produce confidently wrong fits, so independent lap checks remain.
+5. **Grip is a separate gate.** `abs(v*yaw_rate)/g` on a clean turn establishes achieved
+   lateral demand, not maximum friction. Maximum grip and combined-slip/tire stiffness
+   need controlled increasing excitation, slip evidence, speed/steering calibration,
+   and held-out prediction. Keep a conservative speed envelope until that evidence
+   exists. Do not automatically increase grip from a clean lap alone.
+
+Acceptance: recover known delay/gain/time constants from noisy synthetic variable-rate
+data; reject constant-input, reset and bad-localization samples; demonstrate lower
+held-out lap prediction error; prove bounded activation and rollback; verify that no
+estimator reads simulator world pose for control or silently increases pace.
+
+## Current iteration: isolate steering/control from localization
+
+User constraint: **keep the calculated path and physical clearance unchanged**. Improve
+odometry/localization and control so close-wall driving is possible. No new line,
+centerline substitution or clearance increase was made. The path SHA256 remains
+`D47B2393CFE6FDE1418AA3CDE14C1534E2EFB926519CDD8DC27E82754978ECC8`.
+
+### Verified comparison evidence
+
+Recordings are under `diagnostics/pace_pure_20261025T134840Z/`:
+
+| Configuration | Evidence | Limitation |
+|---|---|---|
+| Pure pursuit + SLAM Toolbox localization | `drive_1_5`: two circuits, zero collision delta; simulator rolling lap 21.7847 s | 2 m/s later hit clearance guard after false obstacle interruptions |
+| Pure pursuit + direct scan-to-map localization | `drive_scan_map_v3`: two crossings, zero collision delta; rolling lap 18.0657 s | Started partway round the loop; first crossing includes standing time |
+| Same direct localization, pace ladder | `drive_scan_map_fast`: completed the 2 m/s stage; rolling lap 15.1385 s, then raised to 2.5 m/s | 2.5 m/s failed in the right bend and registered a collision; it is not a validated pace |
+
+Pure-pursuit calculations are roughly 1 ms per update. A completed stage is not the
+requested 6–7 s outcome: that goal remains unachieved. Record official simulator and
+wall-clock crossing times separately. The first lap's standing time is never a racing
+result. The fixed-pace experiment helper now requires full lap evidence even when its
+initial pace already equals its ceiling; an early 4 m joining segment no longer counts.
+
+**Steering cap audit** ([plot](diagnostics/pace_pure_20261025T134840Z/steering_cap_audit.png)):
+the selected profile limits physical steering requests to
+0.35 rad, with gain 0.48 rad per normalized command, so commands are bounded at about
+0.729. Slew is 1 rad/s, or 0.05 rad per 50 ms refresh. In the failed 2.5 m/s segment,
+maximum requested angle was **0.303974 rad** and maximum observed command step was
+**0.045091 rad**. Neither cap was reached. Ten angle-capped samples occurred during
+the earlier 1.5 m/s launch/recovery, not in the failed fast corner. Thus removing the
+cap alone does not explain that failure; higher-speed authority still needs evaluation.
+
+### Transport and stop/resume fixes
+
+- A reliable controller odometry subscription delivered about 12 samples/s at roughly
+  230 ms median header age, despite the EKF publishing fresh 30 Hz output. A depth-one
+  best-effort subscription delivered about 29/s at 3 ms median age in the same live
+  setup. This is observed transport evidence, not a claim about every DDS deployment.
+  Header/receipt watchdogs remain enabled; status now records delivery age and counts.
+- Headless mapping/racing disables camera decoding/publication and six visual wheel
+  transforms. Default bridge parameters retain those visual features. Sensor mounts
+  remain static TF, and the EKF remains the sole odom-to-base publisher.
+- Mapped-wall rejection includes range-amplified angular registration error:
+  `endpoint_error <= translation_error + 2*range*sin(yaw_error/2)`. Distant candidate
+  obstacles need spatial corroboration in two distinct scans; repeating a control
+  tick on the same scan cannot confirm one. Returns within 0.65 m bypass confirmation.
+  The stopping preview includes another 0.20 s for confirmation. A 495-scan static-track
+  replay flagged 30 obstacles with the old rule and zero after the new gates; synthetic
+  free-space obstacles still trigger. This uncertainty band cannot prove absence of
+  small obstacles inside it. It changes evidence classification, not route clearance.
+- Brief tracking pauses coast at zero throttle while retaining the last validated
+  steering for at most 250 ms with fresh local sensors. Latched stops, collision/reset,
+  stale local data and lease expiry clear it. This is a bounded transient response,
+  not a guaranteed braking trajectory. Resume uses measured rolling speed and remains
+  capped by the planned velocity. A discovered speed-request ratchet was fixed and
+  regression tested; a 1.5 m/s profile cannot request 2.2 m/s because of overspeed.
+
+### Scan-to-map localization and why odometry alone is insufficient
+
+`localization_backend=scan_to_map` selects `map_localization_node` **instead of** SLAM
+Toolbox localization. Mapping still uses SLAM Toolbox. The saved map and wall KD-tree
+are loaded once. A new scan is fitted to observed occupied wall surfaces with robust
+point-to-line residuals:
+
+`r_i = n_i^T * (R(yaw)*p_i + translation - q_i)`.
+
+Gauss–Newton solves a 3-by-3 weighted normal system. Huber weights reduce isolated
+outliers; overlap, residual, conditioning and innovation bounds reject unreliable fits.
+Parallel walls cannot certify longitudinal position: the normal matrix's weak direction
+is rejected rather than reported as a precise pose. The prior comes from relative
+sensor odometry, and the map removes its drift. This retains the selected sensor-based
+mapping/localization architecture; no simulator position enters the estimator.
+
+Observed occupied cells are separate from unknown cells. Unknown remains blocked for
+planning/collision checks, but is not invented as a physical wall for localization.
+The static occupancy map is published once with transient-local QoS, avoiding repeated
+raster copies and distance-field rebuilds. Only the selected localizer owns map-to-odom.
+
+The recorded SLAM stamped-pose update delay was 120 ms median and about 386 ms p95 in
+one corner recording. Direct matching typically took 3–20 ms with roughly 20–50 ms
+scan-to-result age in live samples. This is a measured comparison, not a real-time
+guarantee. Both global poses and TF must be associated with their acquisition time;
+SLAM Toolbox's `/pose` carries the scan stamp ([Humble implementation](https://github.com/SteveMacenski/slam_toolbox/blob/humble/src/slam_toolbox_common.cpp)).
+
+An offline direct-match audit improved heading but did **not** improve absolute position
+RMS under the original fixed map-origin alignment (about 0.128 m for both methods).
+Do not claim that raw scan matching fixed all global map accuracy. Its benefits in the
+live comparison were timely map checks and smaller discontinuous corrections. Original
+map-frame calibration/deformation remains a separate uncertainty.
+
+### Coherent controller state — current simulator gate
+
+The optional `state_source=map_pose` anchors the control estimate to one timestamped
+scan-matched **rear-axle map pose**, then propagates measured wheel speed and applied
+steering through the short interval to now:
+
+`x_dot=v*cos(yaw)`, `y_dot=v*sin(yaw)`, `yaw_dot=v*tan(delta)/wheelbase`.
+
+The last integration step uses its exact remaining duration. Steering history is
+interpolated at the corresponding motion time; stale/missing measurements are rejected.
+The MPC/plot interface converts rear axle to CoM once. This avoids composing a held
+global correction with a differently revised EKF state. At high slip this short-term
+kinematic observer needs learned dynamics; it is not claimed as a complete tire filter.
+
+Obstacle checks and the map-agreement monitor now pair each scan with the exact matched
+pose sharing its header. They no longer evaluate that old scan against a newer global
+correction. A rejected scan does not immediately erase a recent accepted localization;
+the last correction can be held only within the existing 0.3 s sensor-age bound.
+
+Causal replay predictions were scored against later scan-map poses used only as an
+evaluation target. On `drive_scan_map_fast`, yaw RMS improved 0.02684 -> 0.01521 rad;
+position RMS 0.04467 -> 0.04139 m. On held-out `drive_scan_map_v3`, yaw RMS improved
+0.01672 -> 0.00969 rad; position RMS 0.03421 -> 0.02866 m. These establish better
+inter-scan consistency, not independent ground-truth accuracy or a completed faster lap.
+
+The explicit `encoder_calibration_file` can restore a LiDAR-derived metric conversion
+with <=5% relative spread, preventing stationary startup from needing new motion before
+wheel speed exists. It remains an online-refined seed, not a hardcoded radius/gear
+assumption. `config/encoder_calibration.json` preserves the source recording; the
+observed scale can continue updating on accepted straight-motion windows. Other learned
+vehicle parameters remain deferred per the plan above.
+
+Negative experiment: actuation-pose preview in pure pursuit worsened the delayed-plant
+ellipse RMS (0.0168 -> 0.0545 m) and the actual-path numerical benchmark. It was removed,
+not deployed or hidden by weakening its acceptance test. Sensor-only steady-turn data
+showed near-kinematic yaw gain at tested speeds; they do not identify maximum grip.
+
+Automated evidence before the current simulator gate: **161 tests passed**. Next step:
+fresh startup with `racing_pure_pursuit.yaml`, explicit encoder calibration and direct
+scan-map localization; verify stationary inputs, then two 1.5 m/s crossings and a
+bounded pace ladder. The new coherent state is implemented and replay-tested, with
+simulator validation still pending. Stop/record failures and retain the best demonstrated
+profile; do not promote the 2.5 m/s failed setting.
+
+### Continuous scan prior and pace trial (2026-10-25)
+
+`drive_raw_prior_v2` completed five lap crossings with **zero collision increments**.
+Its best rolling simulator lap was **11.3189 s** (15.7207 s wall time); the previous
+best demonstrated rolling lap was 15.1385 s. Unity is running slower than real time,
+so simulator and wall times are reported separately. The ladder requested 3.0 m/s
+but stopped on persistent localization rejection; this is not a validated 3.0 m/s
+profile. Path SHA256 remains `d47b2393cfe6fde1418aa3cde14c1534e2efb926519cdd8dc27e82754978ecc8`.
+No corridor, body-clearance, steering-cap or map-innovation limits were widened.
+
+The raw scan prior avoids EKF trajectory-revision jumps, but the recording exposed
+another specific bug. A repeated scan produced zero scan velocity. At acquisition
+1792944850.552 s, the next scan represented about 0.38 m of motion over 0.135 s.
+ICP failed from the zero seed; fallback integration also used zero, permanently
+losing that displacement. Subsequent map fits needed a ~0.38 m correction, exceeding
+the existing 0.15 m innovation gate. Ground truth was used only to diagnose this.
+Offline replay of that pair converges with a 2.8 m/s seed (0.00071 m residual),
+where the zero seed reports `unstable scan correction`.
+
+The scan frontend now seeds forward displacement from timestamp-bracketed encoder
+positions when a metric calibration exists:
+
+`delta_s = encoder_scale * ((L_end-L_start)+(R_end-R_start))/2`.
+
+It retains the existing lateral/angular motion estimate and gyro consistency gate.
+ICP still independently determines whether a scan measurement is accepted. A rejected
+scan carries this same wheel-informed motion only as an uncertain prediction, with
+increased covariance; it is not published as an accepted LiDAR observation. Missing,
+unbracketed, uncalibrated or implausibly fast wheel evidence falls back to the prior
+scan velocity. Wheel slip and calibration drift remain limitations. Repeated scans
+can still distort instantaneous scan velocity; this change prevents that zero from
+also erasing independent wheel evidence in the next motion guess.
+
+**Automated:** 164 functional tests passed; colcon build passed. The repository's
+copyright-template test fails on existing/package-wide missing notices and is not
+counted as passing. The functional run excludes the three template lint tests;
+targeted style checking is recorded separately. Added regressions cover a zero scan
+velocity with moving wheels, unavailable/unbracketed calibration evidence, and an
+implausible encoder jump. The evaluator now requires the complete stationary-ready
+condition before arming, including collision telemetry and speed below 0.15 m/s.
+
+**Current simulator gate:** after user reset, restarted the sensor frontend with the
+saved LiDAR encoder seed, reset EKF, restarted frozen-map localization at [0,0,0],
+and replaced the disabled pure-pursuit process. `drive_wheel_prior` and
+`ladder_wheel_prior` record the bounded ladder. Final evidence is appended below.
+
+The wheel-prior trial subsequently completed **seven crossings, zero collisions**,
+reaching 3.651 m/s. Pure-pursuit calculation time p50/p95/max was
+0.739/1.942/16.340 ms. Its best rolling simulator lap was 13.6279 s (13.8360 s
+wall time), so the earlier 11.3189 s remains the overall best; increased requested
+pace alone is not proof of improvement. `drive_wheel_prior/actual_vs_planned.png`
+shows the unchanged route and travelled trajectory. Ground truth uses one initial
+SE(2) alignment for evaluation only; it is not a control input.
+
+This trial stopped because encoder calibration's noisy candidate window exceeded
+15% spread and set the conversion to unavailable. Map localization remained valid.
+Restored calibration now has an explicit update policy: candidate spread <=5% and
+candidate within 10% of the restored reference. Otherwise retain the last accepted
+conversion, reject that proposed learning update, and expose candidate acceptance
+in diagnostics. This avoids making a known geometric scale disappear during noisy
+or slipping windows. The wheel-versus-scan speed gate is unchanged; genuine slip
+can still withhold speed. With no restored calibration, the original initial-learning
+policy still withholds an uncertain scale. This is bounded encoder-scale adaptation,
+not learned tire friction or a complete vehicle identification system.
+
+**165 functional tests passed**, package rebuilt, targeted flake8 passed for the
+changed odometry modules, motion-prior tests and replay utility. A second bounded
+trial (`drive_guarded_learning`) tests this policy. In-place restart uses the last
+accepted stationary sensor-map pose as its initial seed; reset/start seed remains
+[0,0,0]. No ground truth was used for restart or control.
+
+Final gate for this iteration: `drive_guarded_learning` completed **ten crossings,
+zero collision increments**, and the 4.0 m/s ladder stage completed. Best rolling
+simulator lap in that run was 12.6155 s; peak measured speed 4.1895 m/s. This is
+bounded pace-stage completion, **not continuous high-speed validation**: there were
+26 stale-wheel samples plus short pose/history gaps, and average moving speed was
+only 1.894 m/s. The unchanged overall best remains 11.3189 s. An odometry-epoch fault
+appears before arming during the deliberate component reset; it is retained in the
+report rather than described as an in-drive fault.
+
+A follow-up 3.0 -> 3.5 m/s launch (`drive_high_pace`) stopped on rejected map innovations,
+with zero collisions. Its roughly 10 s partial segment proves no fast-lap result.
+At rejection the frontend was tracking, scale ~0.05907 with 1.63% candidate spread,
+and the map fit was still within residual/overlap limits but exceeded the innovation
+gate. Thus wheel calibration retention fixes one failure without resolving all
+high-speed pose consistency. Do not widen body clearance or unconditionally loosen
+innovation gates to hide this. The car is disarmed; a Unity reset has been requested.
+
+**Exact next step:** reset-start frozen-map localization, replay the failed fast-turn
+scan/odometry pairs to distinguish local scan drift, repeated-update timing and map
+shape error, and verify continuous wheel-speed output. Then address measured-speed
+feedback's coast/recovery limit cycles using recorded plant evidence before another
+pace increase. Keep the saved line fixed. Full friction/tire learning and 6–7 s laps
+remain unvalidated; only bounded encoder-scale learning is active. The startup profile
+still defaults to 1.5 m/s and disabled; experimental 4.0 m/s is not silently promoted.
+
+After the next user reset, an additional narrow repeated-scan fix was added:
+when the downsampled scan points are exactly unchanged and calibrated forward
+wheel displacement exceeds 3 mm, retain the last unique scan/time rather than
+publishing a new zero-velocity measurement. No LiDAR freshness is renewed by that
+repeat. Stationary identical scans remain usable. The next unique scan is matched
+across the actual unique-scan interval, subject to the same maximum interval and
+quality gates. The test verifies both no baseline advancement and no fake accepted
+scan. Physical acquisition time is still unavailable from Unity's packet format;
+this is conservative duplicate rejection, not a claim to recover true sensor time.
+
+**166 functional tests passed**, targeted style checks passed, and package rebuilt.
+`drive_unique_scan` / `ladder_unique_scan` are the reset-start validation of this
+last change. Frontend PID 5028, map-localizer PID 5051, controller PID 4320 at launch;
+bridge preserved. These PIDs are session evidence, not reusable startup commands.
+
+Rollback outcome: `drive_unique_scan` stopped at 2.0 m/s on map-innovation rejection,
+zero collisions. Identical-scan suppression was therefore **removed**, including its
+specific regression; retained suite rerun: **165 passed**. Symbol search confirms
+`repeated_scans`, `repeated scan while wheels move`, and its test are absent from
+production/tests. Colcon build, targeted flake8, script syntax and git diff checks
+passed after rollback (the latter prints only existing CRLF normalization warnings).
+The experimental frontend/localizer PIDs 5028/5051 were explicitly stopped, and the
+controller enable service confirmed disabled. Bridge and disabled controller remain.
+Corrected source/build is ready; frontend/localizer must be started at the next
+physical reset. No driving trial is left running. The reset the user supplied before
+`drive_unique_scan` has already been consumed by that test.
+
+## Five-second lap objective: first-turn tracking and unnecessary stopping
+
+The user now explicitly requests a **5 s simulator lap**, correcting outward first-turn
+travel and avoiding stops for isolated bad measurements. This supersedes the earlier
+6-7 s pace target. Retain the same geometric path/clearance. A collision cannot be
+predicted with certainty: reject individual outliers, recover while state remains
+usable, and stop when the remaining measurements cannot support control.
+
+Current candidate fixes (172 automated tests passed before live trial):
+
+1. **Time-aligned wheel validity.** Compare wheel and scan net displacement over
+   the same 0.2 s interval, rather than averaged wheel speed against one scan increment.
+   `v_w = scale * delta_encoder / dt`; `v_scan = Log(T_start^-1*T_end).x / dt`.
+   Repeated scan packets no longer falsely imply that the whole interval was stationary.
+   Both streams must bracket the interval; missing brackets produce no fabricated zero.
+   Genuine moving wheels against stationary scans still fail the same disagreement gate.
+   Limitations: scan displacement still has timing/model error; this is not slip proof.
+
+2. **Three-scan map correction confirmation.** The normal 0.15 m / 0.08 rad innovation
+   gate remains. A larger correction can be accepted only after three distinct scan
+   fits agree on map-to-raw-odometry correction within 0.035 m / 0.015 rad, with residual
+   <=0.02 m, overlap >=0.8, bounded correction <=0.4 m / 0.15 rad, and the original local
+   search gates. Repeated packets cannot build confirmation. One bad fit cannot move
+   the accepted frame. This is bounded local recovery, not global relocalization.
+
+3. **Delay-aware geometric curvature feedforward (candidate, not default).**
+   `k_command = k_pursuit(actual pose) - k_pursuit(on-path pose) + k_path(s + v*tau)`;
+   `delta_command = atan(wheelbase*k_command)` with unchanged angle/rate limits.
+   `tau = actuator_delay + steering_time_constant = 0.17 s` in the current profile.
+   This preserves pursuit feedback but replaces its chord-curvature bias with the
+   curvature the actuator will need. It does not change the saved line. Nominal
+   curvature feedforward without delay preview worsened tracking and is not deployed.
+   Shorter lookahead also became unstable at high speed; it is not selected.
+
+The saved-line delayed-plant comparison (no Unity, no sensor noise or tire slip)
+reduces first-turn outward maximum at 4 m/s from 0.0649 to ~0.04 m, and at 6 m/s
+from 0.217 to ~0.10 m. A separate ellipse regression reduces outward error from
+0.1258 to 0.0649 m. These are numerical acceptance evidence, not 5 s lap proof.
+Replay tools: `scripts/benchmark_geometric.py`; results alongside the earlier pace
+recordings in `curvature_preview_sweep.json` and `curvature_feedforward_benchmark.json`.
+
+Live candidate session: `diagnostics/pace_turn_recovery_20261025T234837Z`.
+The first two observer starts failed safely during ROS process/discovery handoff and
+never armed. `drive_canary_v3` is the live reset-start check; `controller.yaml` selects
+the optional feedforward and retains all earlier limits. The evaluator now also waits
+for local-odometry health and controller status before arming. Do not run numerical
+benchmarks or builds while driving.
+
+### Critical time-base correction — verified Unity speed check
+
+A failed recovery trial (`pace_turn_recovery_20261025T234837Z/drive_recovery`) had one
+collision at a nominal 2 m/s. It is rejected. Audit found that Unity time advanced at
+median 0.2896 simulation seconds per wall second in that trial, while the bridge used
+host timestamps. Speedometer / encoder-wall-speed ratio had median 1.523 (p90 3.411).
+Thus prior speeds/accelerations labeled m/s were host-time derivatives, not reliably
+physical simulator rates. Prior Unity-reported lap times remain recorded facts, but
+**earlier 4 m/s stage completion is not proof of a physical 4 m/s racing profile**.
+This explains a major source of slow/abrupt speed feedback and inconsistent IMU/scan
+motion. Geometry from scan displacement and metric encoder scale is time-invariant;
+old actuator-delay and dynamic estimates require revalidation in physical seconds.
+
+Opt-in `use_simulator_clock:=true` now unwraps Unity lap elapsed time and completed
+lap durations into `/clock`; clock resets create a new monotonic epoch. All stamped
+sensors in one packet share that exact clock value. Repeated-time packets do not
+claim new measurements. Invalid clock packets are discarded while the existing
+wall-time command/sensor leases remain enforced. No host elapsed-time fallback is
+inserted into physics stamps. The bridge itself remains on wall time for command
+expiry; the rest of the launch sets `use_sim_time=true` together.
+
+The controller advances model/PI time in simulation seconds. A steady-time heartbeat
+refreshes only an already validated command, with a <=0.15 simulation-second command
+lease and fresh scan/steering receipt checks. It never advances the vehicle model or
+arms the car. Diagnostic/supervision timers remain on steady time. Map pose fitting
+now depends only on timestamp-paired raw scan pose and the static LiDAR mount; it
+publishes the accepted `/pose` immediately and independently waits for the EKF when
+forming map->odom. This avoids dragging a fast localization measurement behind a
+slower physics-clock EKF publication. Physical filter timing matches the [Humble
+robot_localization timer implementation](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/src/ros_filter.cpp).
+
+The original normal innovation gate remains. Confirmed larger corrections now require
+residual <=80% of the matcher's existing residual bound (0.04 m for the current map),
+three distinct consistent scans, and the earlier bounded correction/search limits.
+Recovery can propagate a trusted map pose for <=0.9 **simulation** seconds with fresh
+wheel/filtered motion. Uncertainty grows as `0.015 + 0.06*(age-0.3) + 0.02*v*age` m
+once age exceeds 0.3 s, and must fit inside current footprint clearance above the
+unchanged hard margin. This is an engineering prediction bound, not a guaranteed
+collision probability. Startup always requires fresh localization; pace cannot rise
+in recovery. The obstacle check can pair a fresh scan with the timestamped predicted
+pose during a missing map fit, rather than stopping merely because a fit was rejected.
+
+**Automated:** 182 functional tests passed, including real ROS slow-/clock vs
+steady-timer coverage, shared packet stamps, rollover/reset, heartbeat expiry and
+recovery motion checks. Targeted checks/build passed. A bridge main-scope startup
+bug was caught on first connection before motion and fixed; F823/F841 checks now
+cover that class of error. A stale heartbeat fault after re-arm was reproduced and
+fixed with a focused regression (12 relevant tests passed after that change).
+
+**Live speed proof:** `pace_sim_time_20261026T001923Z/drive_clock_check` used the actual
+Unity simulator, no replica. Target 1.5 m/s, zero collisions, no unplanned mid-run stop,
+peak derived speed 1.648 m/s. Speedometer/encoder-speed ratio p10/p50/p90 was
+0.9866 / 1.0106 / 1.0251 across 160 moving samples. Speedometer is evaluation-only,
+never a control input. This validates consistent physical speed units at this pace.
+No completed racing lap is claimed from that short check.
+
+Current live gate: `drive_physics_v2` / `ladder_physics_v2`, fresh physical-speed ladder
+on the unchanged line. Controller PID 7463 uses explicit use_sim_time=true in its
+runtime YAML; fixed bridge PID 7189 remains connected. These are session evidence,
+not restart commands. Continue recorded lap/smoothness/first-turn checks toward the
+unchanged **5 s** goal. No 5 s result or identified friction limit is claimed yet.
+
+### Physical-speed ladder and measured servo update
+
+`drive_physics_v2` completed ten crossings with rolling laps improving through
+16.8824, 14.1531/13.4158, 11.1269/11.0648, 9.5822/9.5252, and
+8.4018/**8.2857 s** as stages reached 4.0 m/s. There were no unplanned localization
+stops in those clean laps. At 4.5 m/s the first-turn tracking/clearance gate tripped
+and collision count increased by one shortly afterward. Retain the clean-lap evidence,
+not a claim that the entire recording or 4.5 m/s is validated. Stopping currently
+centers steering, which is a remaining risk when coasting through a bend.
+
+Sensor-only, chronological held-out identification from this bag:
+
+- `identify_servo.py`: effective delay **0.065 s**, time constant **0.03 s**, gain
+  multiplier **1.05717** relative to the 0.48 command conversion. Held-out steering
+  RMS **0.01065 -> 0.00498 rad**, accepted. Runtime `controller_identified.yaml`
+  derives its values directly from `servo_audit.json` and retains use_sim_time=true.
+- `identify_understeer.py`: fitted K~0.000096 s²/m in
+  `r = v*tan(delta)/(wheelbase + K*v²)` improved held-out RMS only ~7%; rejected.
+  No understeer gain was installed and no peak friction value is identified.
+- `audit_lidar_timing.py`: scan-map yaw/gyro lag optimum was zero; rejected a
+  timestamp-offset change. It does not rule out isolated asynchronous measurement
+  artifacts, but does not support globally shifting every LiDAR scan.
+- Delayed-plant saved-path check using the measured 0.065 s input delay reduced
+  4.5 m/s RMS from 0.0743 to 0.0130 m and outward maximum 0.1017 to 0.0130 m when
+  changing preview from 0.17 to 0.095 s. This is only numerical evidence; real
+  high-speed acceptance remains necessary.
+
+The first identified-servo live run (`drive_identified`) stopped at 2.5 m/s without
+collision on lost scan-map tracking. Replay reproduced two consecutive raw scan
+rejections at simulation stamps 1579.2436 and 1579.3437. Their motion guesses implied
+~7.56 m/s despite ~2.5 m/s travel. The scan pairs themselves fit from sensible seeds.
+There were no /clock jumps >0.25 s in this recording; do not blame a lap seam without
+that evidence.
+
+The frontend now obtains its nominal prior from 0.15 s of net scan displacement,
+`Log(T(start-0.15)^-1*T(start))/0.15`, rather than one instantaneous increment. A
+wheel-span rate that strongly disagrees with that average is ignored as an ICP seed.
+This does not reject the entire sensor stream. If the first bounded local fit fails,
+it retries from translation zero and an available bounded gyro rotation. All point
+count, observability, overlap, residual and speed gates remain. It never labels a
+prediction as a measured scan. Rejection details persist in diagnostics.
+
+Replay of the actual bag's arrival ordering changed **1055 accepted / 2 rejected**
+to **1057 accepted / 0 rejected**, with 1058 packets including the initial baseline.
+A new synthetic regression covers a spiking frame/wheel rate against consistent
+recent displacement. **183 functional tests passed**, targeted style and package
+build passed. Arrival-order replay is an approximation to the live executor; the
+live gate is still required. Current trial: `drive_robust` / `ladder_robust`.
+
+The current prior speed profile has a theoretical floor of **5.332 s** on this path
+with its existing 20 m/s² lateral, 0.6 m/s² acceleration and 0.25 m/s² coasting limits,
+even if pace is set above 7 m/s. Therefore 5 s cannot be claimed by simply raising the
+pace parameter. After stable 6-7 s laps, identify physical acceleration/braking and
+refine the velocity profile (and the path if demonstrated necessary). A clean 1.5 m/s
+stop already shows much more deceleration than the old 0.25 prior, but it has not yet
+been validated across the required speed range.
+## 2026-10-26: steering authority, rejected feedback, and acquisition timestamps
+
+**Problem:** increasing physical speed to 4.5 m/s produces outward turn error and
+wall contact. The earlier 4.0 m/s configuration completed rolling laps in 8.2857 s.
+The 3.0–4.5 m/s audit found no steering angle or rate cap hits in that configuration;
+this proves unused command range, not that every larger steering command will help.
+The path and body clearance have not been enlarged or regenerated.
+
+**Rejected live candidates:**
+
+- `drive_turn_profile`: 8 m/s² lateral envelope, 2 m/s² planned deceleration and
+  0.25 s speed preview. The user observed excessive braking. Its configuration is
+  archived as `rejected_turn_profile.yaml`; it is not the active solution.
+- `drive_yaw_feedback`: instantaneous yaw-rate feedback gain 0.7 with the old
+  lookahead. It collided near the final bend at approximately 4 m/s.
+- `drive_yaw_short`: the same feedback with shorter speed lookahead (0.2 s instead
+  of 0.35 s) and a three-sample steering-speed median. The user observed oscillation;
+  telemetry shows alternating turn corrections and eventual angle/rate saturation,
+  followed by contact. This candidate is rejected. Do not increase its feedback gain.
+  Config archived as `rejected_yaw_feedback.yaml`.
+
+These recordings are under `diagnostics/pace_sim_time_20261026T001923Z/`.
+The strong yaw correction was
+
+    delta_cmd = delta_geometry + 0.7 * (delta_geometry - atan(L * r_IMU / v)).
+
+It confounds an actuator/tire response that has not yet settled with steady
+understeer. Repeatedly reversing the added correction while the previous command
+is still taking effect can create an oscillation. A delayed kinematic numerical
+check passed, but that was insufficient to validate the Unity vehicle. The current
+measurement profile sets this feedback gain to **zero**, restores lookahead 0.35 s,
+and removes the rejected corner-speed/preview changes.
+
+**Concrete timing issue:** the original steering feedback uses `Float32`, without a
+header. The tracker stamped it with its current ROS clock on callback. In the new
+recording, IMU receipt time minus physical header time ranges down to -0.0836 s.
+A packet can arrive before its corresponding `/clock` update is processed. Therefore
+receipt-clock stamping cannot establish exact steering acquisition time, and the
+previous 0.065 s delay fit needs rechecking with stamped feedback.
+
+The bridge now additionally publishes `/autodrive/roboracer_1/steering_state`
+(`sensor_msgs/JointState`, name `steering`, raw feedback angle in `position[0]`),
+using the same acquisition header as the IMU, LiDAR and encoders. Legacy feedback
+remains available. After seeing valid stamped feedback, the tracker uses it
+exclusively. An early packet is queued until its physical clock time is reached;
+it is never relabelled with the preceding frame's time. The recorded calibration
+script uses this header and will not accept a new fit from legacy receipt-only
+feedback. New recordings explicitly include the stamped topic.
+
+A timestamp error Delta_t creates a heading-prediction error approximately
+`Delta_psi = r * Delta_t`, and a distance error approximately `v * Delta_t`.
+At 4.5 m/s, 0.08 s corresponds to 0.36 m of travel, enough to materially change
+turn-preview timing. This is an error scale, not a claim that every sample has
+that offset or that this alone explains the collision.
+
+The tracker also supports short gyro-based propagation between accepted map poses,
+with causal timestamps and a kinematic fallback for missing gyro data. This does
+not measure lateral sideslip or identify tire friction. A three-sample median is
+used only for steering lookahead/feedback speed, so an isolated 4.0 → 2.7 → 4.0 m/s
+sample cannot reverse that correction. Actual speed remains visible to longitudinal
+control and supervision.
+
+**Acceptance before raising pace:** record a stable run with additional yaw feedback
+disabled, verify steering headers match sensor acquisition time, fit delay/response
+on one portion and score a held-out portion, then test the corrected preview on the
+same path. Check actual-vs-planned turn error, oscillation, actuator saturation,
+collisions and rolling simulator lap time. A completed numerical fit alone does not
+validate a faster lap. Five-second laps remain unachieved.
+
+### Stamped-feedback measurement result
+
+`pace_steering_timestamp_20261026T121507Z/drive_stamped_baseline` completed eight
+crossings with **zero collisions** at a 3.5 m/s pace, best rolling lap **9.6002 s**.
+No faults were latched; this is a measurement run, not the pace goal. The record
+contains one slower 13.6129 s lap and isolated waiting statuses, so it does not prove
+all intermittent slowing is solved.
+
+The header-based servo fit found delay **0.075 s**, time constant **0.03 s**. Held-out
+angle RMS was 0.00201 rad versus 0.00222 rad for the deployed 0.065/0.03 candidate.
+That small improvement fails the required 20% gate, so the configured delay was
+**not changed**. The timing ambiguity was real, but this result does not support
+blaming a large hidden steering delay for the overshoot.
+
+`identify_turn_response.py` additionally tested a first-order response from actual
+wheel angle to IMU yaw rate, `tau * dr/dt + r = gain * v * tan(delta) / L`.
+The best fit had zero extra delay, minimum tested tau 0.005 s and gain 0.980; held-out
+RMS was 0.01744 rad/s. Adding body-response delay did not improve the fit and was
+**rejected**. These results cover measured speeds up to 3.62 m/s; high-speed grip
+and response remain unproven. No friction value was learned or applied.
+
+Current follow-up: yaw feedback remains disabled, the old corner-speed envelope is
+restored, and speed lookahead is tested at 0.25 s (1.6 m at 4 m/s, versus 2.0 m at
+0.35 s). Pure pursuit lateral-error gain scales approximately as `2 / lookahead²`,
+so this increases correction for an existing path error without increasing the
+hard steering cap. It can amplify noise or delay-induced oscillation, so clean
+Unity evidence is required before keeping it or increasing pace.
+
+Automated evidence before these parameter trials: **194 functional tests passed**,
+targeted lint passed, package build passed. Timestamp regression verifies that a
+packet arriving before `/clock` keeps its acquisition time and that legacy feedback
+cannot overwrite stamped measurements. The temporary yaw feedback passed numerical
+checks but failed live; numerical passes are explicitly not simulator validation.
+
+### 2026-10-26: feedforward multiplier and confirmed duplicate-time stop bug
+
+At the user's request, `geometric_feedforward_multiplier` scales only path
+curvature feedforward. The current experiment is **1.05**, with yaw feedback off,
+lookahead 0.25 s, the previous speed envelope, unchanged path and body margins:
+
+    kappa_cmd = kappa_PP(actual) - kappa_PP(on_path)
+                + multiplier * kappa_path(s + v * preview_time)
+    delta_cmd = atan(wheelbase * kappa_cmd)
+
+Feedback is not amplified, so a straight has the same error correction as before.
+The existing steering angle/rate limits still apply. Stopping uses the same
+multiplier/lookahead to avoid switching steering geometry during coast-down.
+Regressions verify unchanged straight-line feedback and isolated curvature scaling.
+Every controller replacement now archives the exact YAML it started with.
+
+The user observed repeated stops in `drive_ff105_v2`. This recording establishes a
+specific non-steering fault. Two timer calls occurred at each of two identical
+physical timestamps:
+
+| Physical stamp | First throttle | Duplicate throttle | Outer speed request |
+|---|---:|---:|---:|
+| 1249.8500 s | 0.0280757 | 0.0 | 0.54 → 0.57 m/s |
+| 1256.9500 s | 0.161114 | 0.0 | 3.78 → 3.81 m/s |
+
+The ROS physics timer was called twice without time advancing. `SpeedController`
+correctly rejects `dt=0` by resetting, but the tracker should never have passed it
+that duplicate call. Resetting its internal reference to zero made subsequent calls
+keep coasting until the car stopped, while the outer reference continued toward
+4.5 m/s. This explains the otherwise contradictory `reason=tracking`, high outer
+speed request, and prolonged zero throttle. The bridge gate remained fresh/exclusive
+throughout; those cuts were not watchdog expiry or localization rejection.
+
+The fix returns before polling/submitting the tracker or changing speed/steering
+state when simulation time has not advanced. The existing independent heartbeat
+continues its bounded command lease and sensor-freshness checks. A reversed clock
+still latches a reset stop. New status fields expose actual control dt, cumulative
+skipped duplicate ticks, and the **internal** PI reference separately from the
+outer speed command. A regression starts with a moving car and nonzero throttle,
+runs three duplicate callbacks, and verifies its reference, integral, steering and
+command are preserved. A second regression verifies a reversed clock still stops.
+
+The evaluation-only velocity audit gives simulator-speed/encoder-speed p10/p50/p90
+**0.993 / 1.020 / 1.031** over 202 moving samples. This does not support changing
+encoder conversion to explain these stops; the recorded control-time bug is direct
+evidence. No new conversion or friction estimate was installed.
+
+`drive_ff105` did not arm because discovery had not yet delivered odometry to the
+replacement controller. `validate_mapping.py` now waits for the controller's own
+odometry message count, as well as the existing stationary readiness checks. That
+startup failure produced no autonomous motion and is not a failed turning trial.
+
+### Duplicate-time guard live check and startup readiness
+
+The first `drive_tick_guard` attempt never armed: its replacement controller had not
+yet received valid local-odometry health, despite the observer seeing that topic.
+The observer now additionally waits for the controller's own `input_ready` status;
+this uses the same input-health predicate as arming, not another inferred timeout.
+
+`drive_tick_guard_v2` used the same 1.05 feedforward and 4.5 m/s target. All 195 enabled
+observer samples reported tracking, and **none requested zero throttle while moving
+above 1 m/s** before the final stop. It still collided near the last bend, so this
+is not a successful high-speed lap. No duplicate tick occurred in this short live
+run; the guard itself is verified by the recorded pre-fix reproduction and regression,
+not by claiming this particular run exercised it. The first startup-correction
+commands hit the angle/rate limits while essentially stationary; the last-bend
+failure occurred with angle requests around 0.18–0.22 rad, below the 0.35 rad cap.
+
+The next comparison uses multiplier **1.1**, yaw feedback zero, the same 0.25 s speed
+lookahead, and the previous speed envelope. Current recording: `drive_ff110`.
+Do not claim the multiplier fixes turning until that live result is reviewed.
+
+### Quick slip verification against the actual Windows Unity build
+
+The 1.1 run (`drive_ff110`) still collided; its extra steering did not solve the
+last-bend failure. `audit_turn_failure.py` compares acquisition-stamped feedback,
+IMU yaw, independent Unity heading changes, speed and controller commands.
+
+- Before the stop, independent heading-rate/IMU disagreement was only **0.00861
+  rad/s RMS**. The loss of rotation is physical motion, not just a map-yaw artifact.
+- Throttle stayed positive before the clearance stop; there were **no moving
+  zero-throttle samples**. The earlier duplicate-time stop bug is separate.
+- At roughly 4.4–4.5 m/s, feedback angle grew from **9.0° to 13.3°**, while
+  measured yaw rate fell from approximately **2.06 to 1.14 rad/s** before the stop.
+  The yaw-based achieved lateral-acceleration proxy fell from 9.1 to 5.1 m/s²;
+  no-slip demand grew from 9.3 to 14.4 m/s². This proxy is not a direct tire-force
+  measurement or a calibrated friction coefficient.
+- Ground-truth velocity direction stayed within about 0.6° of the vehicle's heading
+  in that window. Roll/pitch maxima were 5.27°/1.77°; the yaw-rate loss is not
+  explained by a large rollover/projection effect.
+
+The running executable was located at
+`C:\Users\alexr\Downloads\autodrive_simulator_practice_windows\autodrive_simulator\AutoDRIVE Simulator.exe`.
+Read-only UnityPy inspection of that exact build's `Data/level0` found the four active
+front/rear WheelColliders, all with sideways friction:
+
+| Serialized setting | Value |
+|---|---:|
+| Extremum slip | 0.01 |
+| Extremum value | 1.0 |
+| Asymptote slip | 0.10 |
+| Asymptote value | 0.5 |
+| Stiffness | 1.0 |
+
+The WheelCollider curve's reduction in force after peak slip is documented in the
+[Unity manual](https://docs.unity3d.com/Manual/wheel-colliders-friction.html).
+Together these are **strong evidence for nonlinear understeer/front-tire slip**.
+They do not directly observe `WheelHit.sidewaysSlip`, actual individual-wheel steer
+angles, or runtime script overrides of serialized settings. Do not describe this as
+conclusive per-wheel telemetry, or assume that 1.0 is a fully identified effective
+vehicle friction coefficient. Comparing steering magnitudes without speed is
+misleading: no-slip demand scales as `v² * tan(delta) / wheelbase`; the largest
+commands in the guarded run were near-stationary startup corrections.
+
+Evidence: `drive_ff110/turn_failure_audit.png`, `turn_failure_audit.json`,
+`actual_vs_planned.png`, and session-level `unity_vehicle_assets.json`. The latter
+records the actual asset path and SHA-256, wheel names and serialized values.
+
+Current handoff: the car is disabled with throttle/steering zero. The retained
+source profile is restored to **4 m/s, multiplier 1.0, lookahead 0.25 s** (six clean
+crossings, best 8.5238 s in `drive_tighter`). The stopped runtime is still the failed
+1.1 profile, archived in `controller_ff110/controller_config.yaml`; replace it
+before rearming. Do not increase feedforward blindly. Next work is an identified
+nonlinear steering/grip envelope and continuous speed control on the unchanged
+corridor, followed by recorded pace increases. **Five-second laps are not achieved.**
+
+### Future: deliberately account for slip (user request)
+
+The user explicitly wants future racing to exploit useful, bounded slip when it
+reduces lap time. Keep this for the vehicle-identification/dynamic-NMPC stage; do
+not add it to the current geometry-only optimization by increasing a multiplier.
+Estimate body sideslip and yaw, identify front/rear tire force versus slip and
+combined longitudinal/lateral demand, validate on held-out laps, and optimize
+within the identified region with a recovery strategy. Distinguish controlled
+slip near useful tire force from the observed post-peak front understeer. Preserve
+the corridor/path/trajectory interface so a nonlinear dynamic optimizer can replace
+the current time-envelope objective later. Current priority remains the generalized
+racing line, with the successful speed controller and limits unchanged.
+
+## PAUSED CHECKPOINT — 2026-10-26 (explicit user request)
+
+The user is disconnecting from the internet and will explicitly request continuation.
+Stop autonomous goal work until then. The five-second objective remains incomplete.
+
+**Working live baseline:** `drive_grip_v1` completed **17 crossings, zero collisions**,
+best rolling simulator lap **7.3007002 s**. The user said it looked really good.
+Continuous PI speed control and the fixed-path grip envelope are working; do not
+retune these while comparing new lines. The active vehicle controller is disabled,
+not stopping, and publishing throttle/steering zero. No validation/optimizer/test
+process remains active. The ROS bridge/localization stack remains connected.
+
+- Container: `roboracer-feature1-live`.
+- `/tmp/pace_run_dir`:
+  `/home/autodrive_devkit/src/autodrive_devkit/diagnostics/pace_steering_timestamp_20261026T121507Z`.
+- Last driving controller PID: **12856** (`controller_grip_v1`); revalidate before use.
+- Working configuration: `config/racing_grip_profile.yaml`; exact runtime copy:
+  `controller_grip_v1/controller_config.yaml`.
+- Shared speed limits: maximum 5.5 m/s, lateral budget 8.5 m/s², nominal friction 1.0,
+  grip fraction 0.95, acceleration/braking 1.5 m/s², preview 0.35 s. Continuous PI
+  enabled, throttle rise 0.1/s, fall 0.12/s. These are fixed for the path comparison.
+- Working path remains `diagnostics/planning_features_6_7/validated/path.npz`.
+  Its SHA-256 remains D47B2393CFE6FDE1418AA3CDE14C1534E2EFB926519CDD8DC27E82754978ECC8.
+
+**User steering:** prioritize a generalized time-optimal/possibly late-apex line now;
+keep the successful speed controller/profile limits unless changing them is necessary.
+No corner IDs, fixed apex coordinates or track-specific phase windows in planning.
+Future controlled-slip identification and dynamic NMPC are explicitly requested as a
+later direction; that note is above. The physical-time speed-ramp improvement discussed
+in commentary was NOT implemented, to preserve the successful controller during comparison.
+
+**Implemented offline planner:**
+
+- `autodrive_roboracer/lap_time_planning.py` handles generic map/corridor/config I/O,
+  provenance, NPZ/CSV artifacts and comparison images.
+- `autodrive_roboracer/lap_time_sqp.py` jointly linearizes full nodal lateral offsets
+  and relative squared-speed variables. Periodic acceleration/braking and combined
+  grip constraints couple corner geometry to the following straight. Every retained
+  step improves the independently recomputed real envelope time and passes dense
+  footprint, seam, self-intersection, steering-angle and steering-rate checks.
+- The first coarse SLSQP prototype (`planning_lap_time_v1`) found no validated improvement
+  and was replaced. The lifted-QP candidate (`planning_lap_time_v2`) improves model time
+  **6.9645891 → 6.6244185 s**, path length **32.68650 → 31.16804 m** (~4.88% model time).
+  Its minimum body clearance is **0.205631 m** versus unchanged required **0.195031 m**;
+  peak curvature **0.659073/m**; planned steering-rate peak **0.999489 rad/s**.
+  This is OFFLINE evidence only. It has NOT been driven or promoted over the baseline.
+- Comparison images: `planning_lap_time_v2/path_comparison.png`, `candidate_speed.png`.
+- Source controller-config SHA-256:
+  `87542bdf788a4ee76666d855e8e17d7817cd0bf2886007a957b213f18ec85fe2`.
+- QPs often reach their iteration cap; that status is retained in the report. They
+  supply only search directions. Dense nonlinear validation and true model-time descent,
+  rather than a solver success flag, determine acceptance. This is local optimization,
+  not a global optimum or a verified simulator-time improvement.
+
+**Exact next step:** review steering-rate headroom before testing v2. Its modelled
+peak nearly uses the configured 1 rad/s servo slew limit, while the current driver
+limits each steering change using nominal 0.05 s even when actual physical callbacks
+are slower. Do NOT blindly drive a candidate that relies on all that authority.
+A possible generic planning-only policy is a rate budget of
+`min(hardware_rate, max(baseline_planned_peak, 0.5 * hardware_rate))`, preserving at
+least the baseline's feasible activity while reserving tracking authority. This policy
+was considered but NOT implemented. Alternatively correct actual-time steering slew,
+but avoid changing the successful controller without necessity. Decide from evidence,
+regenerate to a NEW output directory if needed, visually inspect, then perform a bounded
+recorded comparison using the exact same speed-control YAML and map.
+
+**Checks:** latest full functional suite **207 passed**, targeted changed-file lint passed.
+Synthetic planner tests cover a circle, a different ellipse, rotated/translated map frame,
+both directions, periodic seam and rejection of incompatible tracking limits. One
+package-style warning remains historical. Package build was last run for the continuous
+speed-controller feature; BUILD AGAIN before using the new planner console entry point
+or updated observer via installed package. Offline `python3 -m ...` ran from source.
+
+**Test harness fix:** `scripts/validate_mapping.py` now counts NMPC travel using its own
+unwrapped route progress and a fraction of that route length, rather than the independently
+resetting mapping-session distance. This avoids the earlier requested-four-crossing test
+running for seventeen crossings. It has two synthetic regressions, included in 207 checks;
+its shortened live stopping gate remains to be verified in the next trial.
+
+The unchanged 5.5 m/s cap itself gives the 31.168 m candidate an absolute time lower
+bound of 5.667 s even without corner slowing. Therefore the full ~5 s objective cannot
+be claimed from this geometry change with all current velocity limits fixed; any later
+necessary cap adjustment must follow the user's requested path comparison first.
+
+## Resumed 2026-10-26: steering headroom and controlled path comparison
+
+The user resumed after the explicit pause. The shared 5-second objective remains
+incomplete. Working baseline remains the 17-crossing, collision-free `drive_grip_v1`
+(best 7.3007002 s). Vehicle speed-profile numbers and clearance are unchanged.
+
+The timing planner now reserves steering slew authority generically. Its budget is
+`min(hardware_rate, max(baseline_planned_peak, fraction * hardware_rate))`.
+No corner ID, apex coordinate, or track phase is used. Defaults reserve 50%; the
+selected stronger candidate uses fraction 0.75. The source vehicle's configured
+physical limit stays 1 rad/s. Baseline feasibility is retained even on a different
+track whose valid source line already needs more than the fractional budget.
+
+- `planning_lap_time_v3_rate_reserve`: model 6.89570 s, planned rate 0.49691 rad/s.
+- `planning_lap_time_v4_restored`: same retained result. Private seed restoration can
+  reduce a slew-constraint violation before time descent, but no infeasible seed can
+  be exported. Out-of-corridor proposals are rejected before expensive validation.
+- `planning_lap_time_v5_rate075`: selected offline candidate, model **6.6289646 s**
+  versus 6.9645891 s source; minimum body clearance **0.207100 m** versus unchanged
+  0.195031 m requirement; peak curvature 0.657306/m and planned slew 0.749651 rad/s.
+  The source controller-config SHA-256 remains
+  87542bdf788a4ee76666d855e8e17d7817cd0bf2886007a957b213f18ec85fe2.
+  It remains unvalidated in simulation until the live comparison passes.
+
+A necessary steering-timing correction was implemented without changing speed
+settings: PP steering slew now uses actual elapsed simulation time rather than an
+assumed 0.05 s interval. Thus `abs(delta_new-delta_old) <= rate_limit * elapsed`.
+The old code unintentionally reduced physical steering authority when callbacks
+were slower than 20 Hz. The explicit stopping follower uses the same timing rule.
+The speed-command ramp remains unchanged; regression tests assert identical speed
+commands while varying steering intervals. No path is recalculated while driving.
+
+The first cold baseline (`drive_timed_baseline`) collided before a new rolling lap.
+This was NOT a test of the new line. Recorded evidence revealed another state-input
+bug: fresh wheel speed was being overridden solely because a scan-motion estimate
+was lower. Examples show scan speed ~2.7–3.2 m/s while independent Unity speed was
+~4.9 m/s; throttle then rose rather than slowing for the bend. The bridge gate stayed
+fresh and the unchanged speed envelope requested corner slowing. Wheel velocity
+was much closer to independent speed (median true/wheel ratio 0.9638).
+
+The selector now keeps fresh calibrated wheels as primary. Scan-ground fallback is
+used for stale/missing wheels, explicit stopping, or the asymmetric wheel-lock case
+(near-zero wheels with positive ground motion). It does not interpret a low scan
+estimate alone as proven wheel spin. A regression verifies repeated low scan speed
+cannot override fresh moving wheels and that stopping still selects ground motion.
+This changes source reliability, not the velocity-profile parameters.
+
+Latest completed broad checks before the selector fix: 210 functional tests passed;
+its targeted checks passed (26 tests). The next full run/build is in progress.
+Next live action: repeat the baseline after the user's reset, then compare candidate
+v5 using the exact same code and speed-control YAML. Do not attribute a baseline
+failure to a different racing line or silently raise grip/clearance to hide it.

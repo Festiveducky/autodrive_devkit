@@ -37,6 +37,9 @@ from std_msgs.msg import Int32, Float32, Header # Int32, Float32 and Header mess
 from geometry_msgs.msg import Point, TransformStamped # Point and TransformStamped message classes
 from sensor_msgs.msg import JointState, Imu, LaserScan, Image # JointState, Imu, LaserScan and Image message classes
 from nav_msgs.msg import Odometry # Odometry message class
+from builtin_interfaces.msg import Time
+from rosgraph_msgs.msg import Clock
+from autodrive_roboracer.simulator_clock import SimulatorClock
 from tf_transformations import quaternion_from_euler # Euler angle representation to quaternion representation
 from threading import Thread # Thread-based parallelism
 
@@ -53,6 +56,35 @@ import gzip # Inbuilt module to compress and decompress data and files
 import signal
 import autodrive_roboracer.config as config # AutoDRIVE Ecosystem ROS 2 configuration for RoboRacer vehicle
 from autodrive_roboracer.command_safety_ros import CommandSafetyAdapter, CommandSafetyExecutor
+
+simulator_time = SimulatorClock()
+clock_publisher = None
+packet_stamp = None
+
+
+def sensor_stamp():
+    """Every sensor in one packet shares its physical simulation timestamp."""
+    return packet_stamp if packet_stamp is not None else autodrive_bridge.get_clock().now().to_msg()
+
+
+def prepare_packet_clock(data):
+    if autodrive_bridge.get_parameter('use_simulator_clock').value is not True:
+        return True
+    global packet_stamp
+    ns, fresh = simulator_time.update(int(float(data['V1 Lap Count'])),
+                                      float(data['V1 Lap Time']), float(data['V1 Last Lap Time']))
+    packet_stamp = Time(sec=ns//1_000_000_000, nanosec=ns % 1_000_000_000)
+    clock_publisher.publish(Clock(clock=packet_stamp))
+    return fresh
+
+
+def send_commands():
+    state = command_safety.snapshot()
+    autodrive.throttle_command = state['throttle']
+    autodrive.steering_command = state['steering']
+    sio.emit('Bridge', data={'V1 Throttle': str(state['throttle']),
+                             'V1 Steering': str(state['steering']),
+                             'V1 Reset': str(autodrive.reset_command)})
 
 ################################################################################
 
@@ -106,7 +138,7 @@ def create_float_msg(f, val):
 
 def create_joint_state_msg(js, joint_angle, joint_name, frame_id):
     js.header = Header()
-    js.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    js.header.stamp = sensor_stamp()
     js.header.frame_id = frame_id
     js.name = [joint_name]
     js.position = [joint_angle]
@@ -122,7 +154,7 @@ def create_point_msg(p, position):
 
 def create_imu_msg(imu, orientation_quaternion, angular_velocity, linear_acceleration):
     imu.header = Header()
-    imu.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    imu.header.stamp = sensor_stamp()
     imu.header.frame_id = 'imu'
     imu.orientation.x = orientation_quaternion[0]
     imu.orientation.y = orientation_quaternion[1]
@@ -141,7 +173,7 @@ def create_imu_msg(imu, orientation_quaternion, angular_velocity, linear_acceler
 
 def create_odom_msg(odom, position, orientation_quaternion, linear_velocity, angular_velocity):
     odom.header = Header()
-    odom.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    odom.header.stamp = sensor_stamp()
     odom.header.frame_id = 'world'
     odom.child_frame_id = 'roboracer_1'
     odom.pose.pose.position.x = position[0]
@@ -173,7 +205,7 @@ def create_odom_msg(odom, position, orientation_quaternion, linear_velocity, ang
 
 def create_laserscan_msg(ls, lidar_scan_rate, lidar_range_array, lidar_intensity_array):
     ls.header = Header()
-    ls.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    ls.header.stamp = sensor_stamp()
     ls.header.frame_id = 'lidar'
     ls.angle_min = -2.35619 # Minimum angle of laser scan (0 degrees)
     ls.angle_max = 2.35619 # Maximum angle of laser scan (270 degrees)
@@ -189,13 +221,13 @@ def create_laserscan_msg(ls, lidar_scan_rate, lidar_range_array, lidar_intensity
 def create_image_msg(img, frame_id):
     img = cv_bridge.cv2_to_imgmsg(img, encoding="rgb8")
     img.header = Header()
-    img.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    img.header.stamp = sensor_stamp()
     img.header.frame_id = frame_id
     return img
 
 def create_tf_msg(child_frame_id, parent_frame_id, position_tf, orientation_tf):
     tf = TransformStamped()
-    tf.header.stamp = autodrive_bridge.get_clock().now().to_msg()
+    tf.header.stamp = sensor_stamp()
     tf.header.frame_id = parent_frame_id
     tf.child_frame_id = child_frame_id
     tf.transform.translation.x = position_tf[0] # Pos X
@@ -211,6 +243,10 @@ def broadcast_transforms(tf_broadcaster, autodrive):
     tf_list = []
     if autodrive_bridge.get_parameter('publish_world_tf').value:
         tf_list.append(create_tf_msg("roboracer_1", "world", autodrive.position, autodrive.orientation_quaternion))
+    if not autodrive_bridge.get_parameter('publish_wheel_tf').value:
+        if tf_list:
+            tf_broadcaster.sendTransform(tf_list)
+        return
     tf_list.append(create_tf_msg("left_encoder", "roboracer_1", np.asarray([0.0, 0.12, 0.0]), quaternion_from_euler(0.0, 120*autodrive.encoder_angles[0]%6.283, 0.0)))
     tf_list.append(create_tf_msg("right_encoder", "roboracer_1", np.asarray([0.0, -0.12, 0.0]), quaternion_from_euler(0.0, 120*autodrive.encoder_angles[1]%6.283, 0.0)))
     tf_list.append(create_tf_msg("front_left_wheel", "roboracer_1", np.asarray([0.33, 0.118, 0.0]), quaternion_from_euler(0.0, 0.0, np.arctan((2*0.141537*np.tan(autodrive.steering))/(2*0.141537-2*0.0765*np.tan(autodrive.steering))))))
@@ -241,6 +277,8 @@ msg_transform = TransformStamped()
 def publish_actuator_feedbacks(throttle, steering):
     publishers['pub_throttle'].publish(create_float_msg(msg_float32, throttle))
     publishers['pub_steering'].publish(create_float_msg(msg_float32, steering))
+    publishers['pub_steering_state'].publish(create_joint_state_msg(
+        msg_jointstate, steering, 'steering', 'roboracer_1'))
 
 def publish_encoder_data(encoder_angles):
     publishers['pub_left_encoder'].publish(create_joint_state_msg(msg_jointstate, encoder_angles[0], "left_encoder", "left_encoder"))
@@ -314,6 +352,18 @@ def bridge(sid, data):
 
     # Wait for data to become available
     if data:
+        try:
+            fresh = prepare_packet_clock(data)
+        except ValueError as exc:
+            # Discard one inconsistent packet. The wall-time command lease and
+            # sensor watchdogs still expire if trustworthy telemetry does not resume.
+            autodrive_bridge.get_logger().warning(
+                'Discarding packet with invalid simulator time: '+str(exc), throttle_duration_sec=1.)
+            send_commands()
+            return
+        if not fresh:
+            send_commands()
+            return
         ########################################################################
         # INCOMMING DATA
         ########################################################################
@@ -334,7 +384,9 @@ def bridge(sid, data):
         autodrive.lidar_scan_rate = float(data["V1 LIDAR Scan Rate"])
         autodrive.lidar_range_array = np.fromstring(gzip.decompress(base64.b64decode(data["V1 LIDAR Range Array"])).decode('utf-8'), sep='\n')
         # Cameras
-        autodrive.front_camera_image = np.asarray(Image.open(BytesIO(base64.b64decode(data["V1 Front Camera Image"]))))
+        camera_enabled = autodrive_bridge.get_parameter('publish_camera_images').value
+        if camera_enabled:
+            autodrive.front_camera_image = np.asarray(Image.open(BytesIO(base64.b64decode(data["V1 Front Camera Image"]))))
         # Lap data
         autodrive.lap_count = int(float(data["V1 Lap Count"]))
         autodrive.lap_time = float(data["V1 Lap Time"])
@@ -357,7 +409,8 @@ def bridge(sid, data):
         # LIDAR
         publish_lidar_scan(autodrive.lidar_scan_rate, autodrive.lidar_range_array, autodrive.lidar_intensity_array)
         # Cameras
-        publish_camera_images(autodrive.front_camera_image)
+        if camera_enabled:
+            publish_camera_images(autodrive.front_camera_image)
         # Lap data
         publish_lap_count_data(autodrive.lap_count)
         publish_lap_time_data(autodrive.lap_time)
@@ -369,14 +422,7 @@ def bridge(sid, data):
         # OUTGOING DATA
         ########################################################################
         # Vehicle and simulation commands
-        state = command_safety.snapshot()
-        autodrive.throttle_command = state['throttle']
-        autodrive.steering_command = state['steering']
-        sio.emit('Bridge', data={'V1 Throttle': str(state['throttle']),
-                                 'V1 Steering': str(state['steering']),
-                                 'V1 Reset': str(autodrive.reset_command)
-                                 }
-                )
+        send_commands()
 
 #########################################################
 # AUTODRIVE ROS 2 BRIDGE INFRASTRUCTURE
@@ -410,7 +456,7 @@ def bridge(sid, data):
 def main():
     # Global declarations
     global autodrive, autodrive_bridge, cv_bridge, publishers, transform_broadcaster
-    global command_safety
+    global command_safety, clock_publisher
 
     # ROS 2 infrastructure
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -418,6 +464,10 @@ def main():
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     autodrive_bridge = rclpy.create_node('autodrive_bridge') # Create ROS 2 node
     autodrive_bridge.declare_parameter('publish_world_tf', True)
+    autodrive_bridge.declare_parameter('publish_wheel_tf', True)
+    autodrive_bridge.declare_parameter('publish_camera_images', True)
+    autodrive_bridge.declare_parameter('use_simulator_clock', False)
+    clock_publisher = autodrive_bridge.create_publisher(Clock, '/clock', 1)
     command_safety = CommandSafetyAdapter(autodrive_bridge)
     qos_profile = QoSProfile( # Ouality of Service profile
         durability=QoSDurabilityPolicy.VOLATILE, # Volatile durability with no attempt made to persist samples

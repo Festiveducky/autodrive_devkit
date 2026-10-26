@@ -1,8 +1,0 @@
-........................................................................ [ 61%]
-..............................................                           [100%]
-=============================== warnings summary ===============================
-../../usr/lib/python3/dist-packages/skimage/data/__init__.py:8
-  Warning: The distutils package is deprecated and slated for removal in Python 3.12. Use setuptools or check PEP 632 for potential alternatives
-
--- Docs: https://docs.pytest.org/en/stable/warnings.html
-118 passed, 1 warning in 18.22s

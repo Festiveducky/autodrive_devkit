@@ -21,7 +21,7 @@ class SpeedLimits:
     def __post_init__(self):
         if any(not math.isfinite(v) or v <= 0 for v in vars(self).values()):
             raise ValueError('speed limits must be positive and finite')
-        if self.grip_fraction > 1 or self.maximum > 2:
+        if self.grip_fraction > 1 or self.maximum > 12:
             raise ValueError('unvalidated pace or grip fraction')
 
 
@@ -60,11 +60,36 @@ class RacingReference:
         self.lookup_s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
         self.lookup_t = t
         self.tree = cKDTree(self.xy)
+        self.maximum_curvature = float(np.max(np.abs(self.curvature)))
         self.set_limits(limits)
 
     def set_limits(self, limits):
         self.limits = limits
         self.velocity = speed_profile(self.s, self.curvature, self.length, limits)
+
+    def has_preview_obstacle(self, points, progress, stopping_distance, vehicle):
+        return bool(len(self.preview_obstacle_points(points, progress, stopping_distance, vehicle)))
+
+    def preview_obstacle_points(self, points, progress, stopping_distance, vehicle):
+        """Conservative swept-route tube, with work bounded by LiDAR return count.
+
+        Unlike querying thousands of dense body poses, cost does not grow with
+        stopping distance or repeat the loop when braking distance exceeds a lap.
+        """
+        if not len(points):
+            return np.empty((0, 2))
+        distance, indices = self.tree.query(points)
+        margin = vehicle.safety_margin+.04
+        reach = max(vehicle.body_front, vehicle.body_rear)
+        curvature = self.maximum_curvature
+        bend = .5*curvature*reach**2/max(.1, 1-curvature*vehicle.body_half_width)
+        radius = vehicle.body_half_width+margin+bend+.02
+        phase = (self.s[indices]-progress) % self.length
+        forward = min(self.length, stopping_distance+vehicle.body_front+margin+.02)
+        behind = vehicle.body_rear+margin+.02
+        mask = ((distance <= radius)
+                & ((phase <= forward) | (phase >= self.length-behind)))
+        return np.asarray(points)[mask]
 
     def at(self, s):
         phase = np.mod(s, self.length)
@@ -73,6 +98,23 @@ class RacingReference:
         velocity = np.interp(phase, np.r_[self.s, self.length],
                              np.r_[self.velocity, self.velocity[0]])
         return points, heading, curvature, velocity
+
+    def preview_speed(self, progress, speed, response_time):
+        """Read the cached envelope ahead; never anticipate an acceleration.
+
+        The backward pass accounts for braking distance. This additional preview
+        covers distance travelled before the speed loop/actuator respond. Include
+        both endpoints and interior samples, including across the lap seam.
+        """
+        if not all(math.isfinite(x) for x in (progress, speed, response_time)):
+            raise ValueError('nonfinite speed preview')
+        if response_time < 0 or response_time > 1:
+            raise ValueError('speed preview must be within one second')
+        distance = min(self.length, max(0., speed)*response_time)
+        phase = np.linspace(progress, progress+distance, max(2, int(distance/.04)+2))
+        velocity = np.interp(phase % self.length, np.r_[self.s, self.length],
+                             np.r_[self.velocity, self.velocity[0]])
+        return float(velocity.min())
 
     def project(self, xy, yaw, previous=None):
         _, indices = self.tree.query(xy, k=min(24, len(self.xy)))
@@ -94,13 +136,37 @@ class RacingReference:
             raise ValueError('no heading-consistent local path projection')
         return best[1:]
 
-    def horizon(self, progress, count, dt, yaw):
+    def horizon(self, progress, count, dt, yaw, starting_speed=None,
+                previous_speed_command=None, speed_time_constant=.4,
+                input_delay=0., queued_speed_commands=None):
         rows = []
         s = progress
-        for _ in range(count+1):
+        predicted_speed = None if starting_speed is None else max(0., float(starting_speed))
+        command = (predicted_speed if previous_speed_command is None
+                   else float(previous_speed_command))
+        whole, fraction = int(math.floor(input_delay/dt)), (input_delay/dt) % 1
+        queued = (np.full(whole+1, command) if queued_speed_commands is None
+                  else np.asarray(queued_speed_commands))
+        commands = []
+        for k in range(count+1):
             p, heading, curvature, velocity = self.at(s)
             rows.append([*p, float(heading), float(velocity), float(curvature)])
-            s += max(.15, float(velocity))*dt
+            if predicted_speed is None:
+                s += max(.15, float(velocity))*dt
+            else:
+                # Spatial preview follows reachable longitudinal motion. The
+                # velocity objective still requests the full feasible envelope.
+                command = min(float(velocity), command+self.limits.acceleration*dt)
+                commands.append(command)
+                effective = 0.
+                for index, weight in ((k-whole, 1-fraction), (k-whole-1, fraction)):
+                    effective += weight*(commands[index] if index >= 0 else queued[index])
+                error = (effective-predicted_speed)/speed_time_constant
+                bound = self.limits.acceleration if error >= 0 else self.limits.deceleration
+                acceleration = bound*math.tanh(error/bound)
+                next_speed = max(0., predicted_speed+acceleration*dt)
+                s += .5*(predicted_speed+next_speed)*dt
+                predicted_speed = next_speed
         result = np.asarray(rows)
         result[:, 2] = np.unwrap(result[:, 2])
         result[:, 2] += 2*math.pi*round((yaw-result[0, 2])/(2*math.pi))

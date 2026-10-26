@@ -1,0 +1,8 @@
+{
+  "meters_per_encoder_unit": 0.060904365472696495,
+  "relative_median_spread": 0.009340457824011479,
+  "source": "lidar_only",
+  "schema_version": 1,
+  "source_recording": "diagnostics/mapping_20261025T032930Z",
+  "note": "LiDAR-derived seed; runtime refinement remains active; not a wheel-radius assumption."
+}

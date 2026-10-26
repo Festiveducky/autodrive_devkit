@@ -19,10 +19,13 @@ from sensor_msgs.msg import Imu, JointState, LaserScan
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
+from autodrive_roboracer.ros_timing import wall_timer
 
 from autodrive_roboracer.local_odometry import (
     EncoderScale, PointToLineMatcher, TimedBuffer, WheelTracker,
     body_motion, motion_velocity, scan_points, sensor_motion, twist_covariance, integrate_pose,
+    aligned_motion_speeds,
+    compose, inverse,
 )
 
 
@@ -38,6 +41,7 @@ class LocalOdometryNode(Node):
         super().__init__('local_odometry_node')
         defaults = {
             'meters_per_encoder_unit': 0.0, 'lidar_x': 0.2733, 'lidar_y': 0.0,
+            'encoder_calibration_file': '',
             'lidar_yaw': 0.0, 'max_scan_interval': 0.25, 'max_speed': 8.0,
             'output_dir': str(Path.home() / 'roboracer_odometry'),
         }
@@ -51,6 +55,11 @@ class LocalOdometryNode(Node):
                 or not math.isfinite(self.max_speed) or self.max_speed <= 0):
             raise ValueError('invalid odometry geometry or motion limits')
         self.scale = EncoderScale(float(self.get_parameter('meters_per_encoder_unit').value))
+        calibration_file = str(self.get_parameter('encoder_calibration_file').value)
+        if calibration_file:
+            self.scale.restore(json.loads(Path(calibration_file).read_text()))
+            self.get_logger().info(f'Restored LiDAR encoder calibration from {calibration_file}; '
+                                   'online refinement remains active')
         self.matcher = PointToLineMatcher()
         self.output_dir = Path(str(self.get_parameter('output_dir').value)).expanduser()
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -83,7 +92,7 @@ class LocalOdometryNode(Node):
         for key in ('lap_count', 'collision_count'):
             self.subscriptions_kept.append(self.create_subscription(
                 Int32, prefix + key, lambda msg, key=key: self.counter(key, msg), 1))
-        self.status_timer = self.create_timer(0.5, self.report)
+        self.status_timer = wall_timer(self, .5, self.report)
         self.get_logger().info('Sensor-only odometry: no IPS/world-pose subscription.')
 
     def clear_baselines(self):
@@ -94,6 +103,10 @@ class LocalOdometryNode(Node):
         self.velocity = np.zeros(3)
         self.lidar_pose = np.zeros(3)
         self.lidar_pose_covariance = np.eye(3) * 1e-6
+        self.scan_poses = TimedBuffer()
+        self.wheel_disagreements = 0
+        self.aligned_speeds = None
+        self.last_rejection = None
         self.last_lidar_stamp = None
         self.last_imu_stamp = None
         self.quality = {'reason': 'waiting for scans', 'valid': False}
@@ -182,15 +195,19 @@ class LocalOdometryNode(Node):
         if pair is None or self.scale.scale is None:
             return
         stamp, raw_rate = pair
-        current, earlier = self.wheels.position(stamp), self.wheels.position(stamp - 0.2)
+        current, earlier = self.wheels.position(stamp), self.wheels.position(stamp - 0.1)
         if current is None or earlier is None:
             return
-        raw_rate = (current - earlier) / 0.2
+        raw_rate = (current - earlier) / 0.1
         speed = raw_rate * self.scale.scale
         if abs(speed) > self.max_speed:
             return
-        if self.last_lidar_stamp is not None and abs(stamp - self.last_lidar_stamp) < 0.2:
-            if abs(speed - self.velocity[0]) > 0.5 + 0.35 * abs(self.velocity[0]):
+        comparison = aligned_motion_speeds(self.wheels, self.scan_poses, self.scale.scale, stamp)
+        self.aligned_speeds = comparison
+        if comparison is not None:
+            wheel_average, scan_average = comparison
+            if abs(wheel_average-scan_average) > .5+.35*abs(scan_average):
+                self.wheel_disagreements += 1
                 return
         covariance = np.diag([max(0.25, 0.3 * abs(speed)) ** 2, 1e6, 1e6])
         self.publish_twist(self.wheel_pub, msg.header.stamp, [speed, 0, 0], covariance)
@@ -223,44 +240,58 @@ class LocalOdometryNode(Node):
             return
         previous, self.previous = self.previous, (stamp, points)
         if previous is None:
+            self.scan_poses.add(stamp, self.lidar_pose)
             return
         dt = stamp - previous[0]
         yaw_delta = self.gyro.integral(previous[0], stamp)
-        if not 0.01 < dt <= self.max_interval:
+        if not 0.001 < dt <= self.max_interval:
             self.lidar_pose_covariance += np.diag([0.25, 0.25, 0.04])
             self.velocity[:] = 0
             self.rejected += 1
             self.quality = {'reason': 'scan gap or reversed stamp', 'valid': False}
             return
-        prior = self.velocity * dt
+        prior = self.motion_prior(previous[0], stamp)
         # Raw gyro timing/scale is not established. A disagreement invalidates that
         # prior, not an independently observable scan match (especially in turns).
         gyro_prior_available = yaw_delta is not None
         if yaw_delta is not None and abs(float(yaw_delta) / dt - self.velocity[2]) < 0.2:
             prior[2] = float(yaw_delta)
         match = self.matcher.match(previous[1], points, sensor_motion(prior, self.mount))
+        retried = False
+        if not match.valid:
+            # A poor wheel/last-frame initial guess is not a failed sensor scan.
+            # Retry the same bounded local fit from translation zero with the
+            # independent gyro rotation; all overlap/residual/observability gates stay.
+            alternative = np.array([0., 0., float(yaw_delta) if yaw_delta is not None else 0.])
+            if abs(alternative[2]) <= 6*dt:
+                retry = self.matcher.match(previous[1], points,
+                                           sensor_motion(alternative, self.mount))
+                if retry.valid:
+                    match, retried = retry, True
         self.quality = {
             'valid': match.valid, 'reason': match.reason, 'residual_m': match.residual_m,
             'overlap': match.overlap, 'condition': match.condition,
             'correspondences': match.correspondences,
             'gyro_prior_available': gyro_prior_available,
+            'prior_motion': prior.tolist(), 'retried_from_independent_seed': retried,
         }
         if not match.valid:
-            self.predict_missing_motion(dt)
+            self.last_rejection = dict(self.quality, stamp_s=stamp, dt_s=dt)
+            self.predict_missing_motion(dt, prior)
             self.rejected += 1
             return
         motion = body_motion(match.motion, self.mount)
         velocity = motion_velocity(motion, dt)
         if np.linalg.norm(velocity[:2]) > self.max_speed or abs(velocity[2]) > 6:
-            self.predict_missing_motion(dt)
+            self.predict_missing_motion(dt, prior)
             self.quality.update(valid=False, reason='implausible scan motion')
+            self.last_rejection = dict(self.quality, stamp_s=stamp, dt_s=dt)
             self.rejected += 1
             return
         self.accepted += 1
         self.velocity = velocity
         self.last_lidar_stamp = stamp
         covariance = twist_covariance(match.motion, match.covariance, self.mount, dt)
-        self.publish_twist(self.lidar_pub, msg.header.stamp, velocity, covariance)
         derivative = np.empty((3, 3))
         for i in range(3):
             offset = np.zeros(3)
@@ -271,6 +302,18 @@ class LocalOdometryNode(Node):
                              + np.diag([2e-6, 2e-6, 1e-7]))
         self.lidar_pose, self.lidar_pose_covariance = integrate_pose(
             self.lidar_pose, self.lidar_pose_covariance, motion, motion_covariance)
+        self.scan_poses.add(stamp, self.lidar_pose)
+        # Report ground motion over a physical window, not a possibly repeated
+        # single packet increment. Timestamp its midpoint so EKF history handles
+        # the averaging delay instead of treating it as current velocity.
+        averaged = self.scan_poses.at(stamp-.1, extrapolation=0)
+        velocity_stamp = msg.header.stamp
+        measured_velocity = velocity
+        if averaged is not None:
+            measured_velocity = motion_velocity(compose(inverse(averaged), self.lidar_pose), .1)
+            velocity_stamp = rclpy.time.Time(nanoseconds=round((stamp-.05)*1e9)).to_msg()
+        self.publish_twist(self.lidar_pub, velocity_stamp, measured_velocity,
+                           covariance+np.diag([.15**2, .15**2, .1**2]))
         pose = Odometry()
         pose.header.stamp, pose.header.frame_id = msg.header.stamp, 'odom'
         pose.child_frame_id = 'roboracer_1'
@@ -292,9 +335,37 @@ class LocalOdometryNode(Node):
             (self.output_dir / 'encoder_calibration.json').write_text(
                 json.dumps(calibration, indent=2) + '\n')
 
-    def predict_missing_motion(self, dt):
+    def motion_prior(self, start, end):
+        """Use calibrated wheel displacement even after a repeated scan reports zero.
+
+        This seeds ICP only; it does not certify a LiDAR measurement. Encoder
+        interpolation must bracket both acquisition times and obey the speed limit.
+        """
+        velocity = self.velocity.copy()
+        poses = getattr(self, 'scan_poses', None)
+        averaged = False
+        if poses is not None:
+            a, b = poses.at(start-.15, extrapolation=0), poses.at(start, extrapolation=0)
+            if a is not None and b is not None:
+                candidate = motion_velocity(compose(inverse(a), b), .15)
+                if np.linalg.norm(candidate[:2]) <= self.max_speed and abs(candidate[2]) <= 6:
+                    velocity, averaged = candidate, True
+        motion = velocity * (end-start)
+        if self.scale.scale is not None:
+            pairs = [(buffer.at(start, extrapolation=0), buffer.at(end, extrapolation=0))
+                     for buffer in self.wheels.history.values()]
+            if all(a is not None and b is not None for a, b in pairs):
+                distance = float(sum(b-a for a, b in pairs)/len(pairs))*self.scale.scale
+                rate = distance/(end-start)
+                consistent = (not averaged or abs(velocity[0]) < .3
+                              or abs(rate-velocity[0]) <= .5+.35*abs(velocity[0]))
+                if (math.isfinite(distance) and abs(rate) <= self.max_speed and consistent):
+                    motion[0] = distance
+        return motion
+
+    def predict_missing_motion(self, dt, motion=None):
         """Carry a missing scan interval as uncertain prediction, never a zero observation."""
-        motion = self.velocity * dt
+        motion = self.velocity * dt if motion is None else motion
         self.lidar_pose, self.lidar_pose_covariance = integrate_pose(
             self.lidar_pose, self.lidar_pose_covariance, motion,
             np.diag([0.25, 0.25, 0.04]) * dt)
@@ -306,11 +377,16 @@ class LocalOdometryNode(Node):
             'stamp_s': now, 'epoch': self.epoch, 'reset_pending': self.reset_pending,
             'accepted_scans': self.accepted, 'rejected_scans': self.rejected,
             'last_match': self.quality,
+            'last_rejection': self.last_rejection,
             'lidar_age_s': None if self.last_lidar_stamp is None else now - self.last_lidar_stamp,
             'imu_age_s': None if self.last_imu_stamp is None else now - self.last_imu_stamp,
             'meters_per_encoder_unit': self.scale.scale,
             'encoder_relative_spread': self.scale.relative_spread,
             'encoder_scale_samples': len(self.scale.candidates),
+            'encoder_restored_scale': self.scale.restored_scale,
+            'encoder_candidate_accepted': self.scale.candidate_accepted,
+            'wheel_scan_aligned_speeds_m_s': self.aligned_speeds,
+            'wheel_disagreement_rejections': self.wheel_disagreements,
             'tracking_valid': bool(
                 not self.reset_pending and self.last_lidar_stamp is not None
                 and self.last_imu_stamp is not None

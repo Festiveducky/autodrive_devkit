@@ -16,12 +16,15 @@ def _run(connection, map_file, path_file, vehicle_values, config_values):
         connection.send({'ready': True})
         while True:
             request = connection.recv()
-            result = model.solve(request['state'], request['previous'], request['references'])
+            result = model.solve(request['state'], request['previous'], request['references'],
+                                 queued_controls=request.get('queued_controls'))
             result.update(generation=request['generation'], sent=request['sent'])
             if not result['valid']:
                 result.update(initial_state=request['state'].tolist(),
                               previous_command=request['previous'].tolist(),
                               references=request['references'].tolist())
+                if request.get('queued_controls') is not None:
+                    result['queued_controls'] = request['queued_controls'].tolist()
             connection.send(result)
     except (EOFError, BrokenPipeError):
         pass
@@ -44,12 +47,13 @@ class SolverWorker:
         self.timeout = config.solve_deadline+.08
         self.error = None
 
-    def submit(self, state, previous, references, generation):
+    def submit(self, state, previous, references, generation, queued_controls=None):
         if not self.ready or self.busy:
             return
         self.sent = time.monotonic()
         self.connection.send({'state': state, 'previous': previous, 'references': references,
-                              'generation': generation, 'sent': self.sent})
+                              'generation': generation, 'sent': self.sent,
+                              'queued_controls': queued_controls})
         self.busy = True
 
     def poll(self):

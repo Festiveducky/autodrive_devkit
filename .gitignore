@@ -1,0 +1,33 @@
+.vscode
+
+# Python caches, virtual environments and packaging output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.venv/
+venv/
+.eggs/
+*.egg-info/
+.coverage
+.coverage.*
+htmlcov/
+
+# ROS/colcon and Python build output
+build/
+install/
+log/
+dist/
+
+# Generated simulator recordings, reports, maps and plots
+/diagnostics/
+*.db3
+*.db3-shm
+*.db3-wal
+*.mcap
+*.bag
+*.bag.active
+*.log

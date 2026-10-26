@@ -12,8 +12,10 @@ from autodrive_roboracer.track_geometry import footprint_offsets, footprint_worl
 
 @dataclass
 class MPCConfig:
+    model_mode: str = 'blended'
     horizon: int = 15
     dt: float = .10
+    control_period: float = .05
     mass: float = 3.5
     inertia: float = .06
     lf: float = .165
@@ -21,27 +23,61 @@ class MPCConfig:
     front_stiffness: float = 40.
     rear_stiffness: float = 40.
     friction: float = .6
+    grip_fraction: float = .5
+    lateral_acceleration: float = .8
+    maximum_throttle: float = .30
+    throttle_rise_rate: float = .5
+    clearance_slack_max: float = 0.
     blend_speed: float = 1.0
     steering_time_constant: float = .05
     actuator_delay: float = .15
     speed_time_constant: float = .4
     acceleration: float = .6
     coast_deceleration: float = .25
-    maximum_speed: float = 2.
+    maximum_speed: float = 12.
     steering_limit: float = .35
     steering_gain: float = .52
     steering_feedback_gain: float = .97
     steering_rate: float = 1.5
+    steering_change_weight: float = 100.
     solve_deadline: float = .08
     prediction_solve_time: float = .03
     sensor_timeout: float = .3
     maximum_tracking_error: float = .65
 
     def __post_init__(self):
-        if any(not math.isfinite(v) or v <= 0 for v in vars(self).values()):
+        if any(not math.isfinite(v) or v <= 0
+               for k, v in vars(self).items() if k not in ('model_mode', 'clearance_slack_max')):
             raise ValueError('MPC parameters must be positive and finite')
-        if self.horizon < 5 or self.dt > .2 or self.maximum_speed > 2:
+        if (self.horizon < 5 or self.dt > .2 or self.control_period > self.dt
+                or self.maximum_speed > 12
+                or self.grip_fraction > 1 or self.maximum_throttle > 1):
             raise ValueError('unsupported horizon, timestep or unvalidated speed')
+        if self.model_mode not in ('blended', 'kinematic'):
+            raise ValueError('model_mode must be blended or kinematic')
+        if not math.isfinite(self.clearance_slack_max) or not 0 <= self.clearance_slack_max <= .1:
+            raise ValueError('clearance slack must stay inside the localization allowance')
+
+
+def tracking_margins(vehicle, config):
+    """Slack may consume uncertainty allowance, never the physical safety margin."""
+    if config.clearance_slack_max > vehicle.localization_margin:
+        raise ValueError('clearance slack exceeds the localization allowance')
+    preferred = vehicle.safety_margin+vehicle.localization_margin
+    return preferred, preferred-config.clearance_slack_max
+
+
+def coasting_steering(enabled, local_healthy, last_tracking, now, last_steering,
+                      maximum_age=.25):
+    """Bounded continuation during a transient pause, never after a latched stop.
+
+    Zero throttle is enforced by the caller. This is a brief steering-command
+    lease, not a safe stopping-trajectory guarantee or a substitute for braking.
+    """
+    if (not enabled or not local_healthy or last_tracking is None
+            or not 0 <= now-last_tracking <= maximum_age):
+        return 0.
+    return float(last_steering)
 
 
 def normalized_steering(angle, config):
@@ -54,6 +90,29 @@ def measured_steering(feedback, config):
     return float(feedback*config.steering_feedback_gain)
 
 
+def actuator_angle_at(stamp, samples, commands, config):
+    """Time-align angle feedback; predict only after its latest known sample."""
+    if not samples.samples:
+        return None
+    latest, value = samples.samples[-1]
+    if stamp <= latest:
+        result = samples.at(stamp)
+        return None if result is None else float(result)
+    if stamp-latest > config.sensor_timeout:
+        return None
+    angle, current = float(value), latest
+    for _ in range(int(math.ceil((stamp-latest)/.025))):
+        step = min(.025, stamp-current)
+        target = angle
+        for sent, command in reversed(commands):
+            if sent <= current+step/2-config.actuator_delay:
+                target = float(command[1])
+                break
+        angle += (1-math.exp(-step/config.steering_time_constant))*(target-angle)
+        current += step
+    return angle
+
+
 def bicycle_rhs(x, u, c):
     """CoM state [x,y,yaw,vx,vy,r,delta]; controls [speed_command,steer_command]."""
     _, _, yaw, vx, vy, r, delta = [x[i] for i in range(7)]
@@ -62,6 +121,14 @@ def bicycle_rhs(x, u, c):
     acceleration = ca.if_else(error >= 0, c.acceleration*ca.tanh(error/c.acceleration),
                               c.coast_deceleration*ca.tanh(error/c.coast_deceleration))
     length = c.lf+c.lr
+    if c.model_mode == 'kinematic':
+        # Rear-axle no-slip geometry, expressed at the CoM for the shared interface.
+        rate = vx*ca.tan(delta)/length
+        lateral = c.lr*rate
+        return ca.vertcat(vx*ca.cos(yaw)-lateral*ca.sin(yaw),
+                          vx*ca.sin(yaw)+lateral*ca.cos(yaw), rate, acceleration,
+                          (lateral-vy)/.05, (rate-r)/.05,
+                          (steer-delta)/c.steering_time_constant), acceleration, vx*rate
     normal_f, normal_r = c.mass*9.81*c.lr/length, c.mass*9.81*c.lf/length
     speed = ca.sqrt(vx*vx+.15**2)
     alpha_f = delta-ca.atan2(vy+c.lf*r, speed)
@@ -85,15 +152,19 @@ def bicycle_rhs(x, u, c):
     return rhs, acceleration, lateral_acceleration
 
 
+def rk4_step(x, u, c, h):
+    k1 = bicycle_rhs(x, u, c)[0]
+    k2 = bicycle_rhs(x+h*k1/2, u, c)[0]
+    k3 = bicycle_rhs(x+h*k2/2, u, c)[0]
+    k4 = bicycle_rhs(x+h*k3, u, c)[0]
+    return x+h*(k1+2*k2+2*k3+k4)/6
+
+
 def integrate(x, u, c):
-    substeps = int(math.ceil(c.dt/.05))
-    h = c.dt/substeps
+    # Keep the fastest steering pole resolved when testing a quicker actuator.
+    substeps = int(math.ceil(c.dt/min(.025, .5*c.steering_time_constant)))
     for _ in range(substeps):
-        k1 = bicycle_rhs(x, u, c)[0]
-        k2 = bicycle_rhs(x+h*k1/2, u, c)[0]
-        k3 = bicycle_rhs(x+h*k2/2, u, c)[0]
-        k4 = bicycle_rhs(x+h*k3, u, c)[0]
-        x = x+h*(k1+2*k2+2*k3+k4)/6
+        x = rk4_step(x, u, c, c.dt/substeps)
     return x
 
 
@@ -141,15 +212,16 @@ class NonlinearMPC:
             previous = p[7:9] if k == 0 else u[:, k-1]
             du = u[:, k]-previous
             constraints.append(du)
-            lo.append(np.array([-c.coast_deceleration*c.dt, -c.steering_rate*c.dt]))
-            hi.append(np.array([c.acceleration*c.dt, c.steering_rate*c.dt]))
+            interval = c.control_period if k == 0 else c.dt
+            lo.append(np.array([-c.coast_deceleration*interval, -c.steering_rate*interval]))
+            hi.append(np.array([c.acceleration*interval, c.steering_rate*interval]))
             constraints.append(u[0, k]-ref[3])
             lo.append(np.array([-np.inf]))
             hi.append(np.array([0.]))
             _, ax, ay = bicycle_rhs(x[:, k], u[:, k], c)
             constraints.append(ax*ax+ay*ay)
             lo.append(np.array([0.]))
-            hi.append(np.array([(.5*c.friction*9.81)**2]))
+            hi.append(np.array([(c.grip_fraction*c.friction*9.81)**2]))
             ff = ca.atan((c.lf+c.lr)*ref[4])
             objective += (2*(u[1, k]-ff)**2+10*du[1]**2+.5*du[0]**2
                           + .5*(u[0, k]-ref[3])**2)
@@ -199,9 +271,11 @@ class NonlinearMPC:
             controls = solution[7*(n+1):].reshape(2, n, order='F').T
             for k in range(n):
                 prior = previous if k == 0 else controls[k-1]
+                interval = c.control_period if k == 0 else c.dt
                 controls[k] = np.clip(controls[k],
-                                      prior+[-c.coast_deceleration*c.dt, -c.steering_rate*c.dt],
-                                      prior+[c.acceleration*c.dt, c.steering_rate*c.dt])
+                                      prior+[-c.coast_deceleration*interval,
+                                             -c.steering_rate*interval],
+                                      prior+[c.acceleration*interval, c.steering_rate*interval])
                 controls[k, 0] = np.clip(controls[k, 0], 0, references[k, 3])
                 controls[k, 1] = np.clip(controls[k, 1], -c.steering_limit, c.steering_limit)
             states = np.empty((n+1, 7))

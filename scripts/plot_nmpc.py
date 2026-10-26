@@ -7,6 +7,7 @@ from matplotlib.transforms import Affine2D
 import matplotlib.pyplot as plt
 import argparse
 import json
+import yaml
 from pathlib import Path
 
 import matplotlib
@@ -18,17 +19,26 @@ def main():
     parser.add_argument('map_file')
     parser.add_argument('path_file')
     parser.add_argument('evaluation', help='validate_mapping output directory')
-    parser.add_argument('--pace', type=float, default=.6)
+    parser.add_argument('--pace', type=float)
+    parser.add_argument('--controller-config', help='Use the recorded profile limits, not defaults')
     args = parser.parse_args()
     root = Path(args.evaluation)
     grid = TrackMap.load(args.map_file)
     path = load_validated_path(args.path_file, grid, PlanningConfig())
-    route = RacingReference(path, SpeedLimits(maximum=args.pace))
+    parameters = (yaml.safe_load(Path(args.controller_config).read_text())[
+        'nmpc_tracker']['ros__parameters'] if args.controller_config else {})
+    args.pace = float(parameters.get('pace', .6)) if args.pace is None else args.pace
+    defaults = SpeedLimits()
+    limits = {name: parameters.get(name, getattr(defaults, name))
+              for name in ('friction', 'grip_fraction', 'lateral_acceleration', 'acceleration')}
+    limits['deceleration'] = parameters.get('coast_deceleration', defaults.deceleration)
+    route = RacingReference(path, SpeedLimits(maximum=args.pace, **limits))
     rows = [json.loads(s) for s in (root/'evaluation.jsonl').read_text().splitlines()]
     rows = [d for d in rows if 'map_pose' in d and 'control' in d]
     if not rows:
         raise ValueError('no map-frame tracking observations')
-    poses = np.array([d['map_pose'] for d in rows])
+    poses = np.array([d['control'].get('estimated_map_pose')
+                      or d['control'].get('observed_map_pose') or d['map_pose'] for d in rows])
     elapsed = np.array([d['elapsed_s'] for d in rows])
     error = np.array([route.project(p[:2], p[2])[1] for p in poses])
     enabled = np.array([d['control']['enabled'] for d in rows])
@@ -94,7 +104,7 @@ def main():
         ax.set_ylim((-4.4, .5) if zoom else (line[:, 1].min()-1, line[:, 1].max()+1))
         ax.set_aspect('equal')
         ax.set(xlabel='Map x (m)', ylabel='Map y (m)',
-               title='Actual travel vs calculated route — bounded partial test')
+               title='Recorded travel vs calculated route')
         ax.legend(loc='upper center', ncol=2, fontsize=8)
         fig.tight_layout()
         fig.savefig(root/name, dpi=160)
@@ -119,6 +129,7 @@ def main():
                'lap_change': rows[-1].get('laps', 0)-rows[0].get('laps', 0),
                'final_control_reason': rows[-1]['control']['reason'],
                'evaluation_frame': 'sensor-only map localization; not independent ground truth'}
+    metrics['speed_profile_limits'] = vars(route.limits)
     if truth_error is not None:
         metrics.update(actual_travel_error_rmse_m=float(np.sqrt(np.mean(truth_error[moving]**2)))
                        if moving.any() else None,

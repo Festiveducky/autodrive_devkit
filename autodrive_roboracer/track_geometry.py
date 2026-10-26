@@ -54,11 +54,14 @@ class PlanningConfig:
 class TrackMap:
     """Unknown/outside cells are blocked. Pixel rows increase with map-local y."""
 
-    def __init__(self, free, resolution, origin=(0., 0., 0.), source_hash='synthetic'):
+    def __init__(self, free, resolution, origin=(0., 0., 0.), source_hash='synthetic', occupied=None):
         values = np.asarray(free)
         if not np.isfinite(values).all() or not np.isin(values, [0, 1]).all():
             raise ValueError('free-space mask must be binary; unknown is not free')
         self.free = values.astype(bool)
+        self.occupied = (~self.free if occupied is None else np.asarray(occupied, dtype=bool))
+        if self.occupied.shape != self.free.shape or np.any(self.occupied & self.free):
+            raise ValueError('observed occupied cells must be disjoint from free cells')
         if self.free.ndim != 2 or min(self.free.shape) < 3:
             raise ValueError('map must be a two-dimensional grid')
         if (not math.isfinite(resolution) or resolution <= 0
@@ -89,7 +92,8 @@ class TrackMap:
         # threshold (.25) would otherwise reclassify that sentinel as free (.196).
         # Reserve it as blocked even if a threshold says otherwise: never invent space.
         return cls(np.flipud((probability < free_threshold) & (raw != 205)), metadata['resolution'],
-                   metadata['origin'], digest)
+                   metadata['origin'], digest,
+                   occupied=np.flipud((probability > occupied_threshold) & (raw != 205)))
 
     def world(self, row_col):
         rc = np.asarray(row_col)

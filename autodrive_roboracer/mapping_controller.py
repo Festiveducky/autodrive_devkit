@@ -24,6 +24,7 @@ class SpeedConfig:
     """Conservative initial limits; coasting deceleration is provisional."""
 
     target_speed: float = 1.5
+    speed_ceiling: float = 2.
     max_throttle: float = 0.30
     kp: float = 0.06
     ki: float = 0.08
@@ -42,15 +43,18 @@ class SpeedConfig:
     def __post_init__(self):
         if any(not math.isfinite(x) or x <= 0 for x in vars(self).values()):
             raise ValueError('speed settings must be positive and finite')
-        if self.max_throttle > 1 or self.target_speed > 2:
+        if self.max_throttle > 1 or self.target_speed > self.speed_ceiling:
             raise ValueError('mapping limits exceed conservative operating range')
 
 
 class SpeedController:
     """PI with anti-windup, curvature and stopping-distance speed envelopes."""
 
-    def __init__(self, config=None):
+    def __init__(self, config=None, continuous=False, throttle_fall_rate=.1):
         self.config = config or SpeedConfig()
+        if not math.isfinite(throttle_fall_rate) or throttle_fall_rate <= 0:
+            raise ValueError('throttle fall rate must be positive and finite')
+        self.continuous, self.throttle_fall_rate = continuous, throttle_fall_rate
         self.reset()
 
     def reset(self, measured_speed=0.0):
@@ -72,13 +76,16 @@ class SpeedController:
                         / c.wheelbase)
         corner = math.sqrt(c.lateral_acceleration / max(curvature, 1e-6))
         desired = min(c.target_speed, stopping, corner)
+        old_reference = self.reference
         self.reference = min(desired, self.reference + c.acceleration * dt)
+        if self.continuous and desired >= .05:
+            self.reference = max(self.reference, old_reference-c.coast_deceleration*dt)
         if desired < 0.05:
             self.integral = 0.0
             self.previous_throttle = 0.0
             return 0.0, self.reference
         error = self.reference - speed
-        if speed > self.reference + 0.25:
+        if not self.continuous and speed > self.reference + 0.25:
             # Retain negative correction for excessive feed-forward instead of
             # resetting it every coast interval and creating a speed limit cycle.
             self.integral = max(-3.0, min(0.0, self.integral + error * dt))
@@ -88,9 +95,11 @@ class SpeedController:
         raw = (c.feedforward_offset + c.feedforward * self.reference
                + c.kp * error + c.ki * candidate)
         limit = min(c.max_throttle, self.previous_throttle + c.throttle_rise_rate * dt)
-        throttle = max(0.0, min(limit, raw))
-        if (0 < raw < limit or (raw >= limit and error < 0)
-                or (raw <= 0 and error > 0)):
+        lower = (max(0., self.previous_throttle-self.throttle_fall_rate*dt)
+                 if self.continuous else 0.)
+        throttle = max(lower, min(limit, raw))
+        if (lower < raw < limit or (raw >= limit and error < 0)
+                or (raw <= lower and error > 0)):
             self.integral = candidate
         self.previous_throttle = throttle
         return throttle, self.reference

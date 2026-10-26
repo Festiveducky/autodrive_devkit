@@ -1,6 +1,14 @@
 # Simulator and diagnostics runbook
 
 Last updated: 2026-10-25. This is the reproducible testing reference for future sessions.
+
+**Latest racing checkpoint:** the bridge is preserved and the pure-pursuit controller
+is disarmed. Use the `racing_pure_pursuit.yaml` / frozen scan-map workflow documented
+later in this file for racing comparisons. The identical-scan suppression experiment
+was rejected and removed after live failure. Retained functional suite: 165 tests.
+Latest driving evidence and unresolved gates are summarized at the top of
+`RACING_PROGRESS.md`; the mapping workflow below is not the currently selected driver.
+
 Read `RACING_PROGRESS.md` for current acceptance results. Features 3-5 now have one
 integrated mapping/localization launch; use the new workflow below for normal driving.
 Earlier Feature 1/2 commands are historical diagnostics/watchdog reproduction steps.
@@ -1009,3 +1017,359 @@ This identifies the crashing module, not its root cause. Player log location:
 Crash artifacts are under `%TEMP%/AutoDRIVE Ecosystem/AutoDRIVE Simulator/Crashes/`.
 The user reopened Unity and connected successfully; do not attribute the crash to a
 Python exception without additional evidence. Controller remained disabled on restart.
+
+### Recorded pace trials on an existing path
+
+Verified tools, still an experimental tuning protocol. Keep the bridge in saved-map
+localization mode; do not run a mapping SLAM process or recompute the line per tick.
+The path file is loaded/validated once when the controller starts. Pace changes only
+rebuild its speed envelope. Run all numerical tests/builds before arming the car.
+
+To replace only the driver while preserving localization, identify its explicit PID
+with `ps -eo pid,args`, then use the helper below. It disables the old driver, verifies
+its executable, waits for exit, and starts the replacement disabled. Replace `PID`,
+`CONFIG`, and `OUTPUT` with the actual values for the trial. Sourced ROS environment
+and the staging install are required. On a checkout containing CRLF shell files, use
+`tr -d '\r'` to write an LF copy in `/tmp` before executing the helper.
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+base=/home/autodrive_devkit/src/autodrive_devkit
+map="$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724"
+path="$base/diagnostics/planning_features_6_7/validated/path.npz"
+tr -d '\r' < "$base/scripts/restart_racing_controller.sh" > /tmp/restart_racing_controller.sh
+bash /tmp/restart_racing_controller.sh PID CONFIG OUTPUT "$map" "$path"
+```
+
+Reset Unity to the start and select Autonomous before a clean trial. Press Connect
+if the bridge was restarted. Use new output directories for each recording. In two
+container shells with the same sourced environment:
+
+```bash
+# Shell A: observes an armed driver; never arms or publishes driving commands.
+python3 "$base/scripts/ramp_pace.py" "$base/diagnostics/TRIAL_ladder" \
+  --maximum 6 --laps-per-stage 2 --seconds 400
+
+# Shell B: records raw topics/evaluation, arms, and disables on completion/fault.
+python3 "$base/scripts/validate_mapping.py" "$base/diagnostics/TRIAL_drive" \
+  --controller nmpc --seconds 400 --max-speed 7
+```
+
+The ladder stops on unhealthy tracking and changes pace by at most 0.5 m/s, after
+lap and distance gates. The numbers above are experiment limits, not demonstrated
+vehicle performance. Preserve the trial YAML and controller JSONL with each run.
+Report consecutive rolling lap times; the first Unity lap includes standing time.
+
+Current-time EKF prediction plus lagged-measurement smoothing is enabled in
+`config/local_odometry_ekf.yaml`. The isolated latency regression passes; a stationary
+live probe after deployment measured about 31 Hz output, 3.5 ms median header age,
+and 6.9 ms p90 age. This does not establish latency under racing load.
+Latest complete automated run: **133 passed**, using the following command while
+the car was disabled:
+
+```bash
+ROS_DOMAIN_ID=82 PYTHONPATH="$base:$PYTHONPATH" python3 -m pytest -q "$base/test" \
+  --ignore="$base/test/test_copyright.py" --ignore="$base/test/test_flake8.py" \
+  --ignore="$base/test/test_pep257.py"
+```
+
+### Pure pursuit and fast saved-map localization comparison
+
+Verified in the running simulator as individually started components: pure pursuit,
+scan-to-map localization, EKF odometry and the exclusive bridge. A 2 m/s stage produced
+a 15.1385 s simulator rolling lap. The 2.5 m/s attempt failed and is not a validated
+setting. The additional `state_source=map_pose` coherent observer below is replay-tested;
+its fresh-launch simulator gate is still pending. Original path/clearance are unchanged.
+
+After the build procedure above, this is the complete startup command to verify next:
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+base=/home/autodrive_devkit/src/autodrive_devkit
+ros2 launch autodrive_roboracer nmpc.launch.py \
+  localization_backend:=scan_to_map \
+  map_file:="$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724" \
+  path_file:="$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  controller_config:="$base/config/racing_pure_pursuit.yaml" \
+  encoder_calibration_file:="$base/config/encoder_calibration.json" \
+  initial_pose:='[0.0,0.0,0.0]' target_speed:=1.5 \
+  output_dir:="$base/diagnostics/pure_pursuit_session"
+```
+
+Start Unity at the reset start position in Autonomous mode and press **Connect**.
+Reset can disconnect Unity even when the bridge has not restarted; check actual sensor
+arrival rather than assuming Reset preserves the connection. The node starts disabled.
+Its legacy name and `/nmpc/enable` service remain for compatibility; status explicitly
+reports `tracking_backend=pure_pursuit`, and no optimizer worker is created. Do not run
+another driving node concurrently. Only the selected localizer publishes map-to-odom.
+`localization_backend=slam_toolbox` retains the original localization comparison.
+
+The calibration seed is explicitly LiDAR-derived and checked for finite scale and
+<=5% relative spread. It permits stationary wheel-speed startup; accepted new straight
+motion continues refining it. A new process with no saved/configured conversion cannot
+publish calibrated wheel speed until it has observed sufficient motion. Never resolve
+that by guessing radians, wheel radius or gear ratio.
+
+Before enabling, check `/local_odometry/status`, `/map_localization/status`,
+`/mapping_session/status` and `/nmpc/status`. Expected: valid recent matches, fresh wheel
+and steering history, `state_source=map_pose`, no fault, one actuator publisher pair,
+and no simultaneous SLAM Toolbox localization process. Map-match `valid` describes
+the latest correction; `tracking_valid` permits holding a recent accepted correction
+only within the 0.3 s sensor-age bound. Missing matches do not renew that bound.
+
+Use new output directories for each evaluation. For the initial fixed-pace test:
+
+```bash
+# Shell A: observe; two crossings plus sufficient distance are required at the ceiling.
+python3 "$base/scripts/ramp_pace.py" "$base/diagnostics/coherent_ladder" \
+  --maximum 1.5 --laps-per-stage 2 --seconds 110
+
+# Shell B: record, enable, and disable after the experiment stops.
+python3 "$base/scripts/validate_mapping.py" "$base/diagnostics/coherent_drive" \
+  --controller nmpc --seconds 110 --max-speed 2.2
+```
+
+The evaluator now records `/map_localization/status` and raw timestamped `/pose` as
+well as TF, wheel/scan odometry and simulator ground truth for evaluation only. Its
+observer TF-composed pose is distinct from the controller's `estimated_map_pose`;
+plots prefer the latter when present. Never use a controller's timing field alone
+as proof that physical sensor updates or lap time are correct.
+
+For recorded diagnostics while disabled:
+
+```bash
+PYTHONPATH="$base:$PYTHONPATH" python3 "$base/scripts/audit_coherent_state.py" \
+  RECORDING_DIRECTORY CONTROLLER_CONFIG OUTPUT_DIRECTORY
+PYTHONPATH="$base:$PYTHONPATH" python3 "$base/scripts/audit_map_localization.py" \
+  BAG_DIRECTORY MAP_YAML MAP_ORIGIN_EVALUATION_JSONL OUTPUT_DIRECTORY
+```
+
+The map audit uses a fixed original map-origin alignment, which can include map-frame
+calibration/deformation error. The coherent-state audit uses later scan-map poses only
+as scoring targets, never future inputs to the predictor. Neither is independent proof
+of high-speed vehicle dynamics. Runtime grip/tire values remain priors.
+
+An attempted pure-pursuit actuation preview worsened numerical tracking and was removed.
+The steering cap is still 0.35 rad (about 0.729 normalized at gain 0.48); in the failed
+2.5 m/s corner the largest request was 0.304 rad, with no angle or rate saturation.
+
+#### Replay the repeated-scan failure without driving (verified)
+
+Run only with the controller disabled, inside the sourced container with BLAS
+thread counts set to 1. The speed argument is an alternative ICP seed for a
+controlled comparison, not a ground-truth input to the running stack:
+
+```bash
+python3 "$base/scripts/audit_scan_pair.py" \
+  "$base/diagnostics/pace_pure_20261025T134840Z/drive_raw_prior_v2/bag" \
+  "$base/diagnostics/pace_pure_20261025T134840Z/drive_raw_prior_v2/scan_pair_audit.json" \
+  --start 1792944850.3 --end 1792944850.8 --speed 2.8
+```
+
+At stamp 1792944850.552, the zero-motion seed rejects the scan, while the moving
+seed accepts approximately 0.381 m displacement. Production now obtains this seed
+from calibrated, timestamp-bracketed encoders, and retains all ICP/map gates.
+
+After physically resetting Unity, reset `/local_odometry/reset` and restart any
+in-place map localizer whose `initial_pose` was set to a position elsewhere on the
+track. Use `[0.0,0.0,0.0]` for the saved map's reset start. A restored encoder seed
+is required if the frontend process itself is replaced and stationary startup is
+expected. Merely restarting processes does not prove valid sensor transport.
+
+The bounded evaluator now waits up to 15 s for stationary map tracking, collision
+telemetry and odometry before arming. If this times out, inspect connection and
+sensor health; it does not silently authorize driving from a rolling/stale state.
+
+Latest verified live evidence is in `pace_pure_20261025T134840Z`: `drive_wheel_prior`
+(seven crossings), `drive_guarded_learning` (ten crossings, completed 4 m/s stage),
+and `drive_high_pace` (stopped on map-innovation rejection). All three had zero
+collision increments; speed-stage completion includes brief pauses and does not
+establish a continuous 4 m/s race profile. The controller is disabled at handoff.
+Current in-place map-localizer seed is away from the reset start, so replace it with
+initial_pose [0,0,0] after the next physical Reset. Preserve the connected bridge.
+Functional suite: 165 passed; targeted changed-module style check and colcon build
+passed. Full copyright/pep257/style-template suites are not claimed passing.
+
+At the final checkpoint, experimental frontend/localizer PIDs 5028/5051 were stopped
+following rollback. The bridge and disarmed controller remain, but sensor odometry
+and map-localizer components need restart before the next drive. Do not reuse those
+old PIDs. Start the retained build with the documented fresh-start localization
+workflow after physically resetting Unity. No ramp/validation script remains running.
+
+## Physics-time racing workflow (latest verified clock mode)
+
+Do not mix wall-stamped sensor nodes with this workflow. Stop the old bridge, EKF,
+frontend, localizer, session monitor and controller before changing clock mode; verify
+processes actually exited so no second command/map/odom owner starts. Keep normal
+command expiry on real wall time. The full launch ties every non-bridge node to the
+same /clock automatically; the bridge itself keeps a real-time command gate.
+
+Inside the sourced ROS container (base is the bind-mounted package directory):
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+base=/home/autodrive_devkit/src/autodrive_devkit
+ros2 launch autodrive_roboracer nmpc.launch.py \
+  use_simulator_clock:=true localization_backend:=scan_to_map \
+  map_file:="$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724" \
+  path_file:="$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  controller_config:="$base/diagnostics/pace_sim_time_20261026T001923Z/controller_identified.yaml" \
+  encoder_calibration_file:="$base/config/encoder_calibration.json" \
+  initial_pose:='[0.0,0.0,0.0]' output_dir:="$base/diagnostics/NEW_UNIQUE_SESSION"
+```
+
+Verified startup: original /clock publisher main-scope error fixed before any drive;
+subsequent SDK connection, stationary tracking, and short physical-speed check passed.
+This complete-clock launch was used live. Its identified servo profile is experimental
+until the recorded high-speed gates below pass; it is not the old default race profile.
+If Unity shows Disconnected after bridge replacement, manually press Connect. A bridge
+port listener is not sensor-transport proof. The earlier user-provided Windows simulator
+command (`"AutoDRIVE Simulator.exe" -force-d3d11) remains the Unity startup command.
+
+For recorded driving, use physical-time bag receipt stamps:
+
+```bash
+python3 "$base/scripts/validate_mapping.py" "$base/diagnostics/UNIQUE_TEST" \
+  --controller nmpc --simulation-time --seconds 60 --max-speed 3
+python3 "$base/scripts/audit_timebase.py" "$base/diagnostics/UNIQUE_TEST"
+```
+
+The evaluator's duration is wall time; its bag uses `ros2 bag record --use-sim-time`
+and includes /clock. Headings, wheel velocity, observer integration, controller dt and
+servo delay now share simulation seconds. Status/heartbeat/connection supervision
+use steady wall time. The short verified speed check had speedometer/encoder ratio
+p10/p50/p90 = 0.9866/1.0106/1.0251; speedometer is not subscribed by the driver.
+
+A controller-only restart must retain **use_sim_time: true** in its actual parameter
+file, since it does not inherit the launch's override. The live identified YAML has it.
+Never run numerical identification/plots/tests while a driving trial is active.
+
+Sensor-only identification after disabling driving:
+
+```bash
+python3 "$base/scripts/identify_servo.py" BAG OUTPUT.json
+python3 "$base/scripts/identify_understeer.py" BAG OUTPUT.json
+python3 "$base/scripts/audit_lidar_timing.py" BAG OUTPUT.json
+```
+
+Servo fit from the physical-clock ten-crossing recording: delay 0.065 s, time constant
+0.03 s, effective command gain 0.48*1.05717097245. Held-out steering RMS 0.01065 ->
+0.00498 rad. Understeer coefficient and LiDAR timestamp offset did not pass improvement
+gates and were not applied. These fits do not identify peak friction. Future resets
+with unchanged lap/collision counts still require the explicit odometry reset service;
+completed-lap/collision rollback already triggers that reset automatically. A full
+restart after physical Reset is the reproducible clean-start procedure.
+
+## 2026-10-26 steering timestamp investigation
+
+The latest experiment uses `config/racing_tracking.yaml`, with instantaneous yaw
+feedback **disabled** and the original speed envelope/lookahead restored. The
+braking candidate and oscillating feedback candidate are rejected; their YAML files
+are evidence under `diagnostics/pace_sim_time_20261026T001923Z/`, not startup defaults.
+
+The bridge now publishes `/autodrive/roboracer_1/steering_state` as `JointState`, with
+name `steering`, raw feedback angle `position[0]`, frame `roboracer_1`, and the same
+physical packet timestamp as the other sensors. The legacy `Float32` topic remains.
+The tracker queues stamped feedback that arrives before `/clock` and consumes it
+when that physical time becomes current. Once stamped feedback has been seen, it
+does not mix receipt-stamped legacy measurements into its history.
+
+A full stack restart was required because replacing the physics-clock publisher
+starts a new clock epoch. Do not leave old odometry, EKF, localization or controller
+processes alive alongside a new clock publisher. Current live session is always
+recorded by `/tmp/pace_run_dir` in `roboracer-feature1-live`.
+
+Verified startup for the measurement profile, from a physically reset Unity start,
+inside the sourced container (replace `root` with a new persistent directory):
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+base=/home/autodrive_devkit/src/autodrive_devkit
+ros2 launch autodrive_roboracer nmpc.launch.py \
+  use_simulator_clock:=true localization_backend:=scan_to_map \
+  map_file:="$base/diagnostics/mapping_20261025T032930Z/track_1792899689150760724" \
+  path_file:="$base/diagnostics/planning_features_6_7/validated/path.npz" \
+  controller_config:="$base/config/racing_tracking.yaml" \
+  encoder_calibration_file:="$base/config/encoder_calibration.json" \
+  initial_pose:='[0.0,0.0,0.0]' output_dir:="$root"
+```
+
+Press **Connect** in Unity after the bridge listens on 4567. Autonomous selected
+alone does not connect it. The driver starts disabled. New `validate_mapping.py`
+recordings include `steering_state` automatically. Example measurement run:
+
+```bash
+python3 "$base/scripts/validate_mapping.py" "$root/drive_stamped_baseline" \
+  --controller nmpc --simulation-time --seconds 150 --max-speed 4.3 \
+  --stop-after-lap --laps 3 --after-lap-distance 2
+```
+
+After the observer exits and the vehicle is stopped, fit steering timing:
+
+```bash
+python3 "$base/scripts/identify_servo.py" "$root/drive_stamped_baseline/bag" \
+  "$root/stamped_servo_audit.json"
+```
+
+The fit reports acquisition-header timing separately from old receipt-only timing.
+A receipt-only recording cannot produce an accepted new calibration. Inspect
+held-out error and live tracking before changing the configured preview. Never run
+calibration fits, plotting, builds or test suites while the driver is enabled.
+
+### Duplicate physical-time callback fix
+
+A recorded duplicate callback at stamp 1256.9500 s changed throttle 0.161114 → 0.0
+and reset the speed PI's internal reference. The tracker now skips duplicate time
+without advancing either controller or invalidating the existing heartbeat lease.
+A reversed clock still latches a stop. Inspect `control_dt_s`,
+`duplicate_physics_ticks`, `speed_loop_reference_m_s` and the outer `reference_m_s`
+in `/nmpc/status` and controller JSONL. The first live retest had no moving throttle
+cuts before the last-bend failure; a faster clean lap remains unvalidated.
+
+The current controller YAML is `config/racing_tracking.yaml`. Multiplier tests use
+`geometric_feedforward_multiplier: 1.05` or `1.1`, `geometric_yaw_feedback_gain: 0.0`,
+and the unchanged speed envelope. The multiplier affects only saved-path curvature,
+not straight-line feedback. Non-pace configuration changes require restarting the
+disabled controller; the restart helper now copies the exact source YAML into
+`OUTPUT/controller_config.yaml` and starts from that immutable copy. It preserves
+odometry/localization and the connected bridge.
+
+The observer now waits for the controller's `input_ready` field before arming;
+update both the package and observer script together. A new controller can see
+odometry before its first half-second health publication. Do not treat a rejected
+startup arm as vehicle motion or request a physical reset unless the car moved.
+
+### Actual Windows build and read-only vehicle configuration inspection
+
+Verified running executable:
+`C:\Users\alexr\Downloads\autodrive_simulator_practice_windows\autodrive_simulator\AutoDRIVE Simulator.exe`.
+The repository's Linux binary is not the running process. Its `Data/level0` contains
+four enabled named WheelColliders. An optional isolated Windows tooling install
+was used to read serialized settings; no Unity build or ROS dependency was changed:
+
+```powershell
+$assetToolsDirectory = Join-Path $env:TEMP 'roboracer-asset-inspect'
+python -m pip install --target $assetToolsDirectory UnityPy
+$env:PYTHONPATH = $assetToolsDirectory
+$simProcess = Get-CimInstance Win32_Process -Filter "Name = 'AutoDRIVE Simulator.exe'"
+$simDirectory = Split-Path -Parent $simProcess.ExecutablePath
+python autodrive_devkit/scripts/inspect_unity_vehicle.py "$simDirectory" "$outputJson"
+```
+
+Use a fresh task shell for that temporary `PYTHONPATH`; it is not a ROS runtime
+setting. The report is serialized configuration, not a live per-wheel slip sensor.
+For the failed recorded turn, after disabling/stopping the car:
+
+```bash
+python3 "$base/scripts/audit_turn_failure.py" "$root/drive_ff110"
+```
+
+This writes a plot and JSON comparing applied feedback, IMU, independently recorded
+Unity heading and speed, commands and the first body-clearance stop. Ground truth
+is evaluation-only. Collision-counter receipt timestamps do not establish exact
+contact onset. The current retained source YAML has reverted to 4 m/s / 1.0
+feedforward; the stopped 1.1 runtime must be replaced before another drive.

@@ -92,6 +92,58 @@ class SpeedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SpeedConfig(coast_deceleration=0)
 
+    def test_continuous_overspeed_uses_feedback_instead_of_full_coast(self):
+        config = SpeedConfig(target_speed=3.8, speed_ceiling=12., acceleration=1.5,
+                             coast_deceleration=1.5, lateral_acceleration=8.5,
+                             throttle_rise_rate=.1)
+        controller = SpeedController(config, continuous=True, throttle_fall_rate=.1)
+        controller.reference, controller.previous_throttle = 4.5, .18
+        controller.integral = -.1  # Steady correction for the feedforward offset.
+        throttle, reference = controller.step(4.5, 0., 100., .05)
+        self.assertAlmostEqual(reference, 4.425)
+        self.assertGreaterEqual(throttle, .175)
+        self.assertLess(throttle, .18)
+
+    def test_continuous_target_changes_respect_both_slew_limits(self):
+        config = SpeedConfig(target_speed=5., speed_ceiling=12., acceleration=1.5,
+                             coast_deceleration=1.5, lateral_acceleration=8.5,
+                             throttle_rise_rate=.1)
+        controller = SpeedController(config, continuous=True, throttle_fall_rate=.12)
+        controller.reference, controller.previous_throttle = 5., .2
+        for i in range(120):
+            config.target_speed = 3.8 if i < 60 else 5.
+            dt = (.05, .08, .1)[i % 3]
+            prior_ref, prior_u = controller.reference, controller.previous_throttle
+            u, ref = controller.step(prior_ref+.1, 0., 100., dt)
+            self.assertLessEqual(ref-prior_ref, 1.5*dt+1e-9)
+            self.assertLessEqual(prior_ref-ref, 1.5*dt+1e-9)
+            self.assertLessEqual(u-prior_u, .1*dt+1e-9)
+            self.assertLessEqual(prior_u-u, .12*dt+1e-9)
+
+    def test_continuous_closed_loop_corner_and_straight_without_stopping(self):
+        config = SpeedConfig(target_speed=4.5, speed_ceiling=12., acceleration=1.5,
+                             coast_deceleration=1.5, lateral_acceleration=8.5,
+                             throttle_rise_rate=.1)
+        controller = SpeedController(config, continuous=True, throttle_fall_rate=.1)
+        controller.reference, controller.previous_throttle = 4.5, .18
+        controller.integral = -.1
+        speed, speeds = 4.5, []
+        for i in range(500):
+            config.target_speed = 3.8 if i < 200 else 5.
+            u, _ = controller.step(speed, 0., 100., .05)
+            # An illustrative fast longitudinal response, not a Unity replica.
+            speed += .05*(25*u-speed)/.25
+            speeds.append(speed)
+        self.assertGreater(min(speeds), 3.5)
+        self.assertLess(max(speeds), 5.3)
+        self.assertAlmostEqual(speed, 5., delta=.08)
+
+    def test_continuous_smoothing_never_delays_explicit_fault_or_obstacle_stop(self):
+        for clearance, healthy in ((100., False), (.3, True)):
+            controller = SpeedController(continuous=True)
+            controller.reference, controller.previous_throttle = 1.5, .2
+            self.assertEqual(controller.step(1.5, 0., clearance, .05, healthy)[0], 0.)
+
 
 if __name__ == '__main__':
     unittest.main()

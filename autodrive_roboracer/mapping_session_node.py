@@ -10,7 +10,8 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data, ReliabilityPolicy
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid
 from sensor_msgs.msg import LaserScan
 from slam_toolbox.srv import SaveMap, SerializePoseGraph
@@ -20,6 +21,7 @@ from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformListener, TransformException
 
 from autodrive_roboracer.local_odometry import rotation, scan_points, compose
+from autodrive_roboracer.ros_timing import wall_timer
 
 
 class MappingSessionNode(Node):
@@ -29,16 +31,19 @@ class MappingSessionNode(Node):
         super().__init__('mapping_session')
         self.declare_parameter('output_dir', str(Path.home() / 'roboracer_mapping'))
         self.declare_parameter('mode', 'mapping')
+        self.declare_parameter('localization_health_topic', '')
         self.root = Path(str(self.get_parameter('output_dir').value)).expanduser()
         self.root.mkdir(parents=True, exist_ok=True)
         self.scan = self.grid = self.field = None
         self.scans = deque(maxlen=10)
+        self.corrected_poses = deque(maxlen=10)
         self.scan_receipt = -math.inf
         self.map_tf_receipt = -math.inf
         self.buffer = Buffer()
         # Keep TF callbacks independent of occupancy-grid processing and disk writes.
         self.listener = TransformListener(self.buffer, None, spin_thread=True)
         self.status = {}
+        self.localization_health, self.localization_receipt = None, -math.inf
         self.distance = 0.0
         self.start_pose = self.last_pose = None
         self.saving = False
@@ -50,14 +55,24 @@ class MappingSessionNode(Node):
         self.create_subscription(LaserScan, '/autodrive/roboracer_1/lidar',
                                  self.on_scan, qos_profile_sensor_data)
         self.create_subscription(TFMessage, '/tf', self.on_tf, 10)
+        topic = str(self.get_parameter('localization_health_topic').value)
+        if topic:
+            self.localization_health = {}
+            self.create_subscription(String, topic, self.on_localization_health, 1)
+            self.create_subscription(PoseWithCovarianceStamped, '/pose',
+                                     lambda m: self.corrected_poses.append(m),
+                                     QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.graph_client = self.create_client(SerializePoseGraph, '/slam_toolbox/serialize_map')
         self.map_client = self.create_client(SaveMap, '/slam_toolbox/save_map')
         self.create_service(Trigger, '/mapping_session/save', self.save)
-        self.create_timer(0.2, self.report)
+        wall_timer(self, .2, self.report)
 
     def on_scan(self, msg):
         self.scan_receipt = time.monotonic()
         self.scans.append((self.scan_receipt, msg))
+
+    def on_localization_health(self, msg):
+        self.localization_health, self.localization_receipt = json.loads(msg.data), time.monotonic()
 
     def on_tf(self, msg):
         if any(t.header.frame_id == 'map' and t.child_frame_id == 'odom'
@@ -84,8 +99,15 @@ class MappingSessionNode(Node):
         candidate = False
         reason = 'tracking'
         # Let the EKF publish transforms for this scan; never extrapolate a pose.
-        self.scan = None
+        self.scan, corrected = None, None
         for receipt, scan in reversed(self.scans):
+            if self.localization_health is not None:
+                corrected = next((p for p in reversed(self.corrected_poses)
+                                  if p.header.stamp == scan.header.stamp), None)
+                if corrected is not None and .06 <= time.monotonic()-receipt <= .35:
+                    self.scan = scan
+                    break
+                continue
             if (0.06 <= time.monotonic() - receipt <= 0.35
                     and self.buffer.can_transform(
                         'odom', 'lidar', rclpy.time.Time.from_msg(scan.header.stamp))):
@@ -96,10 +118,18 @@ class MappingSessionNode(Node):
                 raise ValueError('waiting for map and scan')
             # SLAM's global correction is held between graph updates, including
             # while stationary. Its header is not the odometry acquisition time.
-            correction = self.planar(self.buffer.lookup_transform('map', 'odom', rclpy.time.Time()))
-            local = self.planar(self.buffer.lookup_transform(
-                'odom', 'lidar', rclpy.time.Time.from_msg(self.scan.header.stamp)))
-            pose = compose(correction, local)
+            if corrected is not None:
+                p, q = corrected.pose.pose.position, corrected.pose.pose.orientation
+                base = np.array([p.x, p.y, 2*math.atan2(q.z, q.w)])
+                mount = self.planar(self.buffer.lookup_transform(
+                    'roboracer_1', 'lidar', rclpy.time.Time()))
+                pose = compose(base, mount)
+            else:
+                correction = self.planar(self.buffer.lookup_transform(
+                    'map', 'odom', rclpy.time.Time()))
+                local = self.planar(self.buffer.lookup_transform(
+                    'odom', 'lidar', rclpy.time.Time.from_msg(self.scan.header.stamp)))
+                pose = compose(correction, local)
             yaw = pose[2]
             points = scan_points(self.scan.ranges, self.scan.angle_min,
                                  self.scan.angle_increment, self.scan.range_min,
@@ -116,6 +146,11 @@ class MappingSessionNode(Node):
             agreement = float(np.mean(distances < 0.15)) if len(points) >= 35 else 0.0
             fresh = (time.monotonic() - self.scan_receipt < 0.3
                      and time.monotonic() - self.map_tf_receipt < 0.6 and agreement >= 0.6)
+            if self.localization_health is not None:
+                fresh = (fresh and time.monotonic()-self.localization_receipt < .5
+                         and self.localization_health.get('tracking_valid', False))
+                if not fresh:
+                    reason = self.localization_health.get('reason', 'map localizer unavailable')
             if self.start_pose is None:
                 self.start_pose = pose
             if self.last_pose is not None:

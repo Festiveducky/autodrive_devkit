@@ -1373,3 +1373,31 @@ Unity heading and speed, commands and the first body-clearance stop. Ground trut
 is evaluation-only. Collision-counter receipt timestamps do not establish exact
 contact onset. The current retained source YAML has reverted to 4 m/s / 1.0
 feedforward; the stopped 1.1 runtime must be replaced before another drive.
+
+### Racing calibration policy (verified 2026-10-26)
+
+Use `config/racing_grip_profile.yaml` for the retained grip-aware comparison. Earlier
+4 m/s or feedforward multiplier checkpoints above are historical. The racing launch
+(`controller:=nmpc`, currently pure-pursuit tracking backend) now passes
+`refine_encoder_scale:=false`; mapping keeps refinement enabled. A direct frontend
+restart must supply the same policy explicitly:
+
+```bash
+ros2 run autodrive_roboracer local_odometry_node --ros-args \
+  -p use_sim_time:=true -p refine_encoder_scale:=false \
+  -p encoder_calibration_file:="$base/config/encoder_calibration.json" \
+  -p output_dir:="$root/frozen_frontend"
+```
+
+This is a replacement command, not an additional frontend. Disarm the driver,
+terminate the explicitly verified old frontend PID and wait for its exit first.
+Reset Unity to the start before resetting the odometry origin. Keep the bridge
+connected. Then call `/local_odometry/reset` (std_srvs/srv/Trigger); verify epoch,
+reset_pending=false and stationary map matching before arming. Confirm status shows
+meters_per_encoder_unit=0.060904365472696495 and encoder_refinement_enabled=false.
+A racing frontend without a saved or explicit scale deliberately refuses to start.
+Changing calibration or resetting origin while driving is not an experiment.
+
+Verified runtime frontend: `$root/frozen_frontend/frontend.log`; fixed-calibration
+baseline recording: `$root/drive_frozen_baseline` (five crossings, zero collisions).
+Do not run tests, builds, offline planning, fits or plots during a live drive.

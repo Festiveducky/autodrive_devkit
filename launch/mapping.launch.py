@@ -89,6 +89,7 @@ def start(context):
              name='local_odometry_node', output='screen', parameters=[{
                  'output_dir': root,
                  'use_sim_time': simulation_clock,
+                   'refine_encoder_scale': controller != 'nmpc',
                  'encoder_calibration_file': LaunchConfiguration('encoder_calibration_file').perform(context)}]),
         Node(package='robot_localization', executable='ekf_node', name='local_odometry_ekf',
              output='screen', parameters=[os.path.join(share, 'config', 'local_odometry_ekf.yaml'),

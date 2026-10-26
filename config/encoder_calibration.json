@@ -4,5 +4,5 @@
   "source": "lidar_only",
   "schema_version": 1,
   "source_recording": "diagnostics/mapping_20261025T032930Z",
-  "note": "LiDAR-derived seed; runtime refinement remains active; not a wheel-radius assumption."
+  "note": "LiDAR-derived conversion; refinement is available during mapping and frozen during racing."
 }

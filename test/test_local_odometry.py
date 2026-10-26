@@ -195,6 +195,17 @@ class InputTests(unittest.TestCase):
         self.assertAlmostEqual(scale.scale, .0041)
         self.assertTrue(scale.candidate_accepted)
 
+    def test_racing_conversion_stays_fixed_under_biased_or_slipping_motion(self):
+        scale = EncoderScale(refine_restored=False)
+        scale.restore(dict(source='lidar_only', meters_per_encoder_unit=.004,
+                           relative_median_spread=.01))
+        for displacement in (.043, .08, .0):
+            for _ in range(100):
+                scale.observe(.05, 10, [displacement, 0, 0])
+        self.assertEqual(scale.scale, .004)
+        self.assertEqual(scale.restored_scale, .004)
+        self.assertEqual(len(scale.candidates), 0)
+
     def test_inconsistent_new_scale_evidence_withholds_wheels(self):
         scale = EncoderScale()
         for _ in range(40):

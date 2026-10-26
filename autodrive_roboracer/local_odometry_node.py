@@ -42,6 +42,7 @@ class LocalOdometryNode(Node):
         defaults = {
             'meters_per_encoder_unit': 0.0, 'lidar_x': 0.2733, 'lidar_y': 0.0,
             'encoder_calibration_file': '',
+            'refine_encoder_scale': True,
             'lidar_yaw': 0.0, 'max_scan_interval': 0.25, 'max_speed': 8.0,
             'output_dir': str(Path.home() / 'roboracer_odometry'),
         }
@@ -54,12 +55,18 @@ class LocalOdometryNode(Node):
         if (not np.isfinite(self.mount).all() or not 0 < self.max_interval <= 1
                 or not math.isfinite(self.max_speed) or self.max_speed <= 0):
             raise ValueError('invalid odometry geometry or motion limits')
-        self.scale = EncoderScale(float(self.get_parameter('meters_per_encoder_unit').value))
+        refine_scale = bool(self.get_parameter('refine_encoder_scale').value)
+        self.scale = EncoderScale(float(self.get_parameter('meters_per_encoder_unit').value),
+                                  refine_restored=refine_scale)
         calibration_file = str(self.get_parameter('encoder_calibration_file').value)
         if calibration_file:
             self.scale.restore(json.loads(Path(calibration_file).read_text()))
+            policy = 'refinement enabled' if refine_scale else 'frozen for racing'
             self.get_logger().info(f'Restored LiDAR encoder calibration from {calibration_file}; '
-                                   'online refinement remains active')
+                                   + policy)
+        if not refine_scale and self.scale.scale is None:
+            raise ValueError(
+                'fixed encoder mode requires a calibration file or explicit conversion')
         self.matcher = PointToLineMatcher()
         self.output_dir = Path(str(self.get_parameter('output_dir').value)).expanduser()
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -385,6 +392,8 @@ class LocalOdometryNode(Node):
             'encoder_scale_samples': len(self.scale.candidates),
             'encoder_restored_scale': self.scale.restored_scale,
             'encoder_candidate_accepted': self.scale.candidate_accepted,
+            'encoder_refinement_enabled': bool(
+                not self.scale.configured and self.scale.refine_restored),
             'wheel_scan_aligned_speeds_m_s': self.aligned_speeds,
             'wheel_disagreement_rejections': self.wheel_disagreements,
             'tracking_valid': bool(

@@ -279,11 +279,12 @@ def aligned_motion_speeds(wheels, poses, scale, stamp, window=.1, maximum_age=.2
 class EncoderScale:
     """Robust metric calibration from LiDAR displacement, never simulator pose."""
 
-    def __init__(self, configured_scale=0.0):
+    def __init__(self, configured_scale=0.0, refine_restored=True):
         if not math.isfinite(configured_scale) or configured_scale < 0:
             raise ValueError('meters_per_encoder_unit must be finite and nonnegative')
         self.scale = configured_scale or None
         self.configured = configured_scale > 0
+        self.refine_restored = bool(refine_restored)
         self.window = deque()
         self.candidates = deque(maxlen=60)
         self.relative_spread = None
@@ -292,7 +293,7 @@ class EncoderScale:
 
     def observe(self, dt, raw_delta, motion):
         """Fit only steady forward segments; uncertain scale stays unavailable."""
-        if self.configured:
+        if self.configured or (self.restored_scale is not None and not self.refine_restored):
             return
         if (not 0 < dt < 0.3 or not math.isfinite(raw_delta)
                 or abs(motion[2]) > 0.035 or abs(motion[1]) > 0.03
@@ -331,7 +332,7 @@ class EncoderScale:
             self.scale = None
 
     def restore(self, calibration):
-        """Restore an explicit sensor-only calibration while retaining online refinement."""
+        """Restore sensor-only calibration; refinement follows the configured policy."""
         if self.configured:
             raise ValueError('choose configured encoder scale or a calibration file')
         value = calibration.get('meters_per_encoder_unit')

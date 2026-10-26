@@ -2,58 +2,31 @@
 
 Last updated: 2026-10-26. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
 
-## Latest checkpoint: pace and localization
+## Latest checkpoint: fair racing-line comparison
 
-- **Latest result: duplicate-time stop bug fixed; high-speed turn response unresolved.**
-  A recorded `dt=0` timer callback reset the speed PI reference and caused repeated
-  throttle cuts. This is fixed and covered by regressions. The subsequent 1.05 run
-  had no moving throttle cuts before the final stop, but still collided at 4.5 m/s.
-  Both 1.05 and 1.1 still collided at 4.5 m/s. The final audit verifies actual heading
-  response falls despite increased steering feedback, before the stop/throttle cut.
-  The actual Windows build's serialized WheelCollider friction curve drops from
-  peak 1.0 to sliding 0.5; this strongly supports a slip/nonlinear-response explanation,
-  but live per-wheel slip and runtime overrides were not observed. See final section.
-  Car disabled. Source `config/racing_tracking.yaml` restored to the retained 4 m/s,
-  1.0 feedforward, 0.25 s lookahead comparison profile. Runtime remains the stopped
-  1.1 trial until explicitly replaced; its exact YAML is archived with the recording.
-  All **198 functional tests** passed before the latest small readiness-status
-  change; its targeted checks and package build also passed. Latest runtime pointer:
-  `/tmp/pace_run_dir` (`pace_steering_timestamp_20261026T121507Z`).
-- **Rejected earlier experiments:** The user rejected the new
-  corner-speed profile because its braking was too abrupt. That candidate is archived
-  as `pace_sim_time_20261026T001923Z/rejected_turn_profile.yaml`, not installed as a
-  default. Instantaneous yaw-rate feedback also oscillated and is disabled. See the final
-  section for equations, test gates and current evidence. Do not reapply the rejected
-  braking profile as the overshoot solution.
-
-- **Current goal: 5 s simulator laps**, smooth turns and no stop for a single rejected
-  localization. Best time-corrected clean rolling lap so far: **8.2857 s at 4 m/s**;
-  the following 4.5 m/s segment collided, so that whole trial is not collision-free.
-- **Use physics-time mode.** The old wall-stamped speed evidence below does not prove
-  physical simulator speed. The verified clock/speed audit and startup are documented
-  in the latest sections and runbook. Speedometer is evaluation-only.
-- Current candidate includes a measured 0.065 s / 0.03 s steering delay/response,
-  bounded localization recovery, and a robust recent-displacement scan-motion seed.
-  A held-out understeer fit and LiDAR timing offset were rejected, not applied.
-- Latest functional checks: **183 passed**. Replaying the failed 2.5 m/s frontend
-  went from two rejected matches to zero; live `drive_robust` is the next gate.
-- Runtime/session pointer is `/tmp/pace_run_dir` in `roboracer-feature1-live`.
-  Do not run builds, fits or numerical benchmarks while driving. The old checkpoint
-  bullets below are historical context, superseded by this one and the final sections.
-
-- Retained: continuous raw-scan localization prior, coherent map-pose control state,
-  calibrated-wheel ICP initialization/fallback, and guarded encoder-scale refinement.
-- Rejected: the later identical-scan suppression experiment (`drive_unique_scan`)
-  stopped at 2 m/s; its production code and test were removed. Do not restore it
-  based only on its earlier synthetic-test success. Historical notes below document it.
-- Best recorded rolling simulator lap: **11.3189 s**; 6-7 s is not achieved.
-  A subsequent ladder completed the 4 m/s stage, peak 4.1895 m/s, ten crossings,
-  no collisions, but included brief measurement pauses and slower lap times.
-- Car disarmed. Saved path, physical clearance and steering limits unchanged.
-  Pure pursuit remains the comparison controller; no claim of a faster validated MPC.
-- Next work: replay the fast-turn map-innovation failures and wheel-speed/coast
-  cycles. A reset-start localization check is required before another driving trial.
-  Encoder calibration is learned within bounds; friction/tire learning is still pending.
+- **Goal remains actual ~5 s Unity laps.** Validated grip-aware baseline:
+  `drive_grip_v1`, 17 crossings, zero collisions, best **7.3007002 s**.
+  Current controller is pure pursuit with the saved path, not validated dynamic NMPC.
+- Preserve `config/racing_grip_profile.yaml` speed-profile parameters, map and body
+  clearance while comparing the generalized offline time-optimized path.
+  Candidate `planning_lap_time_v5_rate075` predicts 6.629 s versus 6.965 s source;
+  these are model predictions, not measured lap times.
+- Steering slew now uses elapsed physics time. Fresh wheel speed is no longer
+  overridden solely by a low LiDAR motion estimate. The resulting baseline recorded
+  five crossings without collisions or faults, best **7.6086001 s**.
+- The candidate then recorded six crossings without collisions, best **7.8365998 s**,
+  but ended in a tracking/clearance stop. Its encoder conversion drifted from
+  0.059569 to 0.066612; evaluation-only Unity speed was about 88% of wheel speed.
+  This comparison does not establish which line is faster with stable calibration.
+- **Implemented, awaiting live validation:** racing freezes the saved LiDAR-derived
+  encoder conversion at 0.06090436547 m/unit. Mapping can still refine calibration.
+  Geometry calibration must not silently absorb tire slip or scan bias during racing.
+  Repeat baseline and candidate with identical units and unchanged profile settings.
+- Use physics-time mode and one actuator owner. No builds, fits, plots or numerical
+  benchmarks while driving. Runtime pointer: `/tmp/pace_run_dir` in
+  `roboracer-feature1-live`. Latest details and evidence are appended below.
+- Current automated checks/build and next live trial are in progress. Do not promote
+  the new line until a complete recorded comparison passes.
 
 ## Working agreement and architecture
 
@@ -2179,3 +2152,43 @@ its targeted checks passed (26 tests). The next full run/build is in progress.
 Next live action: repeat the baseline after the user's reset, then compare candidate
 v5 using the exact same code and speed-control YAML. Do not attribute a baseline
 failure to a different racing line or silently raise grip/clearance to hide it.
+
+## Stable racing calibration and generated-data ignore rules (2026-10-26)
+
+Root and Devkit ignore rules exclude diagnostics, ROS bags, Python bytecode/caches,
+virtual environments and build/install/log output. Source code and configuration
+remain visible. `git check-ignore` verified representative recordings/cache/build
+paths. No recordings were deleted, no index was rewritten and no commit was made.
+Ignore rules do not remove blobs already present in repository history.
+
+The wheel-primary fix passed the broad suite (211 tests), then produced five clean
+baseline crossings (`drive_wheel_primary_baseline`, best 7.6086001 s). The following
+candidate trial (`drive_time_line_v5`) completed six crossings without collision,
+but stopped on tracking/body-clearance limits. Best lap 7.8365998 s. This was not a
+fair comparison: the encoder conversion rose 0.05956898 -> 0.06661196 during the
+candidate, with independent true/wheel speed ratio median 0.88472. Both the speed
+controller and pose propagation consumed that changing scale.
+
+For a constant metric conversion c and mean raw encoder rate q, v = c*q. A 12%
+increase in c makes the same physical wheel motion appear 12% faster. Controlling
+that estimate to a fixed target slows the physical car; integrating it also biases
+pose between map corrections. Traction and scan-matching errors cannot be identified
+as wheel geometry from these racing data alone. Therefore the launch freezes the
+validated LiDAR-only c = 0.060904365472696495 during racing (`controller:=nmpc`),
+while mapping retains guarded refinement. This does not disable future parameter
+learning: learn slip/friction/dynamics separately, with identifiable data and held-out
+evidence, rather than changing the metric conversion mid-comparison.
+
+Implementation: `refine_encoder_scale` defaults true in the standalone frontend;
+racing launch sets false. False requires a restored or explicit scale. Status exposes
+`encoder_refinement_enabled`. A regression feeds 300 biased/slipping observations
+and verifies the restored conversion remains constant. **212 functional tests passed**,
+changed-file lint passed, and ROS package build passed. Live restarted frontend
+reported refinement=false, no calibration samples, zero stationary speed, valid
+scan-to-map matching with approximately 6 mm residual, and reset_pending=false.
+
+`drive_frozen_baseline` completed five crossings, zero collisions, no controller
+faults, best 7.7645998 s; conversion stayed fixed. The new line is now being tested
+as `drive_frozen_candidate` with the exact same archived speed YAML. No speed,
+clearance or steering-gain retune accompanied this comparison. Wait for the complete
+candidate evidence before selecting a production line.

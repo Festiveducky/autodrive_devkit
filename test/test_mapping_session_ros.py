@@ -76,6 +76,16 @@ class MappingSessionRosTests(unittest.TestCase):
                         executor.spin_once(timeout_sec=.005)
 
             try:
+                # Distance queries outside a tightly cropped raster remain finite
+                # only near a real occupied edge; padding itself is not a wall.
+                tiny = OccupancyGrid()
+                tiny.info.resolution = .05
+                tiny.info.width = tiny.info.height = 3
+                tiny.data = [0, 0, 0, 0, 0, 100, 0, 0, 0]
+                node.on_map(tiny)
+                pad = node.field_padding
+                self.assertAlmostEqual(node.field[pad+1, pad+3], .05)
+                self.assertGreater(node.field[pad+1, pad+6], .15)
                 map_pub.publish(grid)
                 static_pub.publish(TFMessage(transforms=[mount]))
                 run(1.5, True)

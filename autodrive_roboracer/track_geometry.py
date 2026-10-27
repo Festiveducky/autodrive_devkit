@@ -54,7 +54,8 @@ class PlanningConfig:
 class TrackMap:
     """Unknown/outside cells are blocked. Pixel rows increase with map-local y."""
 
-    def __init__(self, free, resolution, origin=(0., 0., 0.), source_hash='synthetic', occupied=None):
+    def __init__(self, free, resolution, origin=(0., 0., 0.), source_hash='synthetic',
+                 occupied=None):
         values = np.asarray(free)
         if not np.isfinite(values).all() or not np.isin(values, [0, 1]).all():
             raise ValueError('free-space mask must be binary; unknown is not free')
@@ -176,10 +177,21 @@ def extract_corridor(grid, config, clockwise=True, start=None):
     sizes = np.bincount(labels.ravel())
     if count == 0:
         raise ValueError('map contains no free space')
-    selected = labels == (1 + np.argmax(sizes[1:]))
+    component = 1+np.argmax(sizes[1:])
+    if start is not None:
+        start = np.asarray(start, dtype=float)
+        if start.shape != (2,) or not np.isfinite(start).all() or not grid.is_free(start[None])[0]:
+            raise ValueError('planning start must lie in observed free space')
+        x, y = np.rint(grid.cells(start)).astype(int)
+        component = labels[y, x]
+    selected = labels == component
     fraction = float(selected.sum() / grid.free.sum())
-    if fraction < .98:
+    if start is None and fraction < .98:
         raise ValueError('disconnected significant free-space components; review map')
+    # With a known start, disconnected exterior observations are irrelevant to
+    # this circuit. They are never joined, filled, or used to widen the track.
+    # The selected component must still pass closed-loop topology and the final
+    # dense body/steering checks. Unseeded extraction retains the ambiguity gate.
     if np.any(selected[[0, -1], :]) or np.any(selected[:, [0, -1]]):
         raise ValueError('free track touches map border; map may be incomplete')
     filled = ndimage.binary_fill_holes(selected)
@@ -227,6 +239,8 @@ def extract_corridor(grid, config, clockwise=True, start=None):
         contour = max(choices, key=len)-1
         boundaries.append(grid.world(contour))
     topology = {'free_component_fraction': fraction, 'infield_area_m2': float(areas[major[0]]),
+                'component_selection': 'start_pose' if start is not None else 'largest',
+                'discarded_free_area_m2': float((grid.free & ~selected).sum()*grid.resolution**2),
                 'direction': 'clockwise' if clockwise else 'counterclockwise'}
     return TrackCorridor(reference, normals, widths[0], widths[1], *boundaries, topology)
 

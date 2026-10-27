@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import osqp
 from PIL import Image
 
 from autodrive_roboracer.minimum_curvature import linearization, optimize_line, path_from_offsets
@@ -31,6 +32,47 @@ def circle(radius=3., count=64):
 
 
 class MapTests(unittest.TestCase):
+    def test_footprint_restoration_can_increase_curvature_to_become_feasible(self):
+        grid = ring()
+        reference = circle(radius=3.6)
+        corridor = SimpleNamespace(
+            reference=reference, normals=(reference.points-[5., 5.])/3.6,
+            left_width=np.full(64, .36), right_width=np.full(64, 1.55))
+        config = PlanningConfig()
+        self.assertFalse(validate_path(grid, reference, config)['valid'])
+        path, _, report = optimize_line(grid, corridor, config)
+        self.assertTrue(validate_path(grid, path, config)['valid'])
+        self.assertTrue(report['feasibility_restored'])
+        self.assertFalse(report['fallback_used'])
+        self.assertTrue(any(x.get('phase') == 'footprint_restoration'
+                            for x in report['iterations']))
+
+    def test_failed_restoration_cannot_return_an_unsafe_reference(self):
+        grid = ring()
+        reference = circle(radius=3.6)
+        corridor = SimpleNamespace(
+            reference=reference, normals=(reference.points-[5., 5.])/3.6,
+            left_width=np.full(64, .36), right_width=np.full(64, 1.55))
+        bad = SimpleNamespace(info=SimpleNamespace(status_val=3, status='infeasible'))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.solve.return_value = bad
+            with self.assertRaisesRegex(ValueError, 'unsafe reference cannot be a fallback'):
+                optimize_line(grid, corridor, PlanningConfig())
+
+    def test_private_curvature_restoration_keeps_full_footprint_gate(self):
+        grid = ring(inner=.05, outer=1.5)
+        reference = circle(radius=.5, count=32)
+        corridor = SimpleNamespace(
+            reference=reference, normals=(reference.points-[5., 5.])/.5,
+            left_width=np.full(32, 1.), right_width=np.full(32, .45))
+        config = PlanningConfig()
+        self.assertTrue(validate_path(grid, reference, config, require_steering=False)['valid'])
+        self.assertFalse(validate_path(grid, reference, config)['steering_valid'])
+        path, _, report = optimize_line(grid, corridor, config)
+        self.assertTrue(validate_path(grid, path, config)['valid'])
+        self.assertTrue(any(x.get('phase') == 'curvature_restoration'
+                            for x in report['iterations']))
+
     def test_unknown_palette_is_blocked_even_with_bad_yaml_threshold(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -81,6 +123,28 @@ class MapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'infield'):
             extract_corridor(TrackMap(free, .05), PlanningConfig())
 
+    def test_known_start_selects_its_closed_track_without_connecting_exterior_islands(self):
+        free = ring().free.copy()
+        free[5:35, 5:35] = True  # Disconnected observed exterior; more than 2% of free cells.
+        grid = TrackMap(free, .05)
+        with self.assertRaisesRegex(ValueError, 'disconnected'):
+            extract_corridor(grid, PlanningConfig())
+        corridor = extract_corridor(grid, PlanningConfig(), start=[8., 5.])
+        self.assertEqual(corridor.topology['component_selection'], 'start_pose')
+        self.assertGreater(corridor.topology['discarded_free_area_m2'], 1.)
+        self.assertTrue(validate_path(grid, corridor.reference, PlanningConfig())['valid'])
+        self.assertEqual(int(grid.free.sum()), int(free.sum()))
+        with self.assertRaisesRegex(ValueError, 'infield'):
+            extract_corridor(grid, PlanningConfig(), start=[.5, .5])
+
+    def test_known_start_cannot_hide_a_broken_loop_or_start_in_unknown_space(self):
+        free = ring().free.copy()
+        free[100:, 98:103] = False
+        with self.assertRaisesRegex(ValueError, 'infield'):
+            extract_corridor(TrackMap(free, .05), PlanningConfig(), start=[8., 5.])
+        with self.assertRaisesRegex(ValueError, 'observed free'):
+            extract_corridor(ring(), PlanningConfig(), start=[5., 5.])
+
     def test_unknown_patch_under_body_is_not_hidden_by_free_center(self):
         grid = ring()
         cells = np.rint(grid.cells(np.array([[8.14, 4.6]]))).astype(int)[0]
@@ -130,6 +194,34 @@ class OptimizationTests(unittest.TestCase):
         self.assertFalse(report['optimized'])
         self.assertTrue(report['fallback_used'])
         self.assertTrue(report['validation']['valid'])
+        np.testing.assert_allclose(path.points, self.corridor.reference.points)
+
+    def test_approximate_qp_still_requires_dense_geometric_validation(self):
+        real_solver = osqp.OSQP
+
+        class ApproximateSolver:
+            def setup(self, **kwargs):
+                self.solver = real_solver()
+                self.solver.setup(**kwargs)
+
+            def solve(self, **kwargs):
+                result = self.solver.solve(**kwargs)
+                result.info.status_val = 2
+                result.info.status = 'solved inaccurate'
+                return result
+
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP', ApproximateSolver):
+            path, _, report = optimize_line(self.grid, self.corridor, self.config)
+        self.assertTrue(report['optimized'])
+        self.assertTrue(validate_path(self.grid, path, self.config)['valid'])
+
+    def test_nonfinite_approximate_qp_cannot_replace_validated_fallback(self):
+        bad = SimpleNamespace(info=SimpleNamespace(status_val=2, status='solved inaccurate'),
+                              x=np.full(len(self.corridor.reference.points), np.nan))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.solve.return_value = bad
+            path, _, report = optimize_line(self.grid, self.corridor, self.config)
+        self.assertTrue(report['fallback_used'])
         np.testing.assert_allclose(path.points, self.corridor.reference.points)
 
     def test_solver_exception_preserves_conservative_route(self):

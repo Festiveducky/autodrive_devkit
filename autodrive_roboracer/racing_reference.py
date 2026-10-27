@@ -17,9 +17,11 @@ class SpeedLimits:
     lateral_acceleration: float = .8
     acceleration: float = .6
     deceleration: float = .25
+    steering_rate: float = None
+    wheelbase: float = .33
 
     def __post_init__(self):
-        if any(not math.isfinite(v) or v <= 0 for v in vars(self).values()):
+        if any(not math.isfinite(v) or v <= 0 for v in vars(self).values() if v is not None):
             raise ValueError('speed limits must be positive and finite')
         if self.grip_fraction > 1 or self.maximum > 12:
             raise ValueError('unvalidated pace or grip fraction')
@@ -31,6 +33,13 @@ def speed_profile(s, curvature, length, limits):
     ds = np.diff(np.r_[s, length])
     lateral = min(limits.lateral_acceleration, limits.friction*9.81*limits.grip_fraction)
     v = np.minimum(limits.maximum, np.sqrt(lateral/np.maximum(np.abs(curvature), 1e-6)))
+    if limits.steering_rate is not None:
+        # delta=atan(L*kappa), d(delta)/dt=v*d(delta)/ds. Bound both
+        # endpoints of every periodic segment before the existing acceleration
+        # and braking passes, which can only decrease those speeds further.
+        delta = np.arctan(limits.wheelbase*np.asarray(curvature))
+        cap = limits.steering_rate*ds/np.maximum(abs(np.roll(delta, -1)-delta), 1e-12)
+        v = np.minimum(v, np.minimum(cap, np.roll(cap, 1)))
     grip = limits.friction*9.81*limits.grip_fraction
     for _ in range(2*n):
         old = v.copy()

@@ -52,3 +52,13 @@ class MotionPriorTests(unittest.TestCase):
             state.scan_poses.add(float(stamp), [2.5*(stamp-9.8), 0., 0.])
         prior = LocalOdometryNode.motion_prior(state, 10., 10.135)
         np.testing.assert_allclose(prior, [2.5*.135, 0., 0.], atol=1e-10)
+
+    def test_partial_geometry_cannot_keep_moving_after_wheels_stop(self):
+        from autodrive_roboracer.local_odometry_node import LocalOdometryNode
+        state = self.state(distance=0.)
+        state.velocity = np.array([1.6, 0., 0.])
+        state.scan_poses = TimedBuffer()
+        for stamp in np.linspace(9.8, 10., 9):
+            state.scan_poses.add(float(stamp), [1.6*(stamp-9.8), 0., 0.])
+        prior = LocalOdometryNode.motion_prior(state, 10., 10.135, prefer_wheels=True)
+        np.testing.assert_array_equal(prior, np.zeros(3))

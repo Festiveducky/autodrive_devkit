@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import signal
 import time
+from collections import deque
 
 import numpy as np
 import rclpy
@@ -43,6 +44,7 @@ class LocalOdometryNode(Node):
             'meters_per_encoder_unit': 0.0, 'lidar_x': 0.2733, 'lidar_y': 0.0,
             'encoder_calibration_file': '',
             'refine_encoder_scale': True,
+            'allow_partial_geometry': False,
             'lidar_yaw': 0.0, 'max_scan_interval': 0.25, 'max_speed': 8.0,
             'output_dir': str(Path.home() / 'roboracer_odometry'),
         }
@@ -68,6 +70,8 @@ class LocalOdometryNode(Node):
             raise ValueError(
                 'fixed encoder mode requires a calibration file or explicit conversion')
         self.matcher = PointToLineMatcher()
+        self.allow_partial = bool(self.get_parameter('allow_partial_geometry').value)
+        self.pending_scans = deque(maxlen=3)
         self.output_dir = Path(str(self.get_parameter('output_dir').value)).expanduser()
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.log = (self.output_dir / f'odometry_{time.time_ns()}.jsonl').open('x')
@@ -89,7 +93,7 @@ class LocalOdometryNode(Node):
         prefix = '/autodrive/roboracer_1/'
         self.subscriptions_kept = [
             self.create_subscription(
-                LaserScan, prefix + 'lidar', self.scan, qos_profile_sensor_data),
+                LaserScan, prefix + 'lidar', self.queue_scan, qos_profile_sensor_data),
             self.create_subscription(Imu, prefix + 'imu', self.imu, qos_profile_sensor_data),
         ]
         for key in ('left', 'right'):
@@ -100,6 +104,7 @@ class LocalOdometryNode(Node):
             self.subscriptions_kept.append(self.create_subscription(
                 Int32, prefix + key, lambda msg, key=key: self.counter(key, msg), 1))
         self.status_timer = wall_timer(self, .5, self.report)
+        self.scan_timer = wall_timer(self, .01, self.process_scans)
         self.get_logger().info('Sensor-only odometry: no IPS/world-pose subscription.')
 
     def clear_baselines(self):
@@ -107,6 +112,7 @@ class LocalOdometryNode(Node):
         self.gyro = TimedBuffer()
         self.wheels = WheelTracker()
         self.previous = None
+        self.pending_scans.clear()
         self.velocity = np.zeros(3)
         self.lidar_pose = np.zeros(3)
         self.lidar_pose_covariance = np.eye(3) * 1e-6
@@ -118,6 +124,22 @@ class LocalOdometryNode(Node):
         self.last_imu_stamp = None
         self.quality = {'reason': 'waiting for scans', 'valid': False}
         self.accepted = self.rejected = 0
+
+    def queue_scan(self, msg):
+        """Allow same-packet encoder/IMU callbacks to arrive before scan processing."""
+        self.pending_scans.append((time.monotonic(), msg))
+
+    def process_scans(self):
+        if not self.pending_scans:
+            return
+        receipt, msg = self.pending_scans[0]
+        stamp = stamp_seconds(msg)
+        ready = (self.gyro.at(stamp, extrapolation=0) is not None
+                 and all(b.at(stamp, extrapolation=0) is not None
+                         for b in self.wheels.history.values()))
+        if ready or time.monotonic()-receipt > .1:
+            self.pending_scans.popleft()
+            self.scan(msg)
 
     def reset(self, request, response):
         """Reset sensor baselines and the EKF together; a reset defines a new epoch."""
@@ -209,7 +231,8 @@ class LocalOdometryNode(Node):
         speed = raw_rate * self.scale.scale
         if abs(speed) > self.max_speed:
             return
-        comparison = aligned_motion_speeds(self.wheels, self.scan_poses, self.scale.scale, stamp)
+        comparison = (None if self.quality.get('partial_geometry', False) else
+                      aligned_motion_speeds(self.wheels, self.scan_poses, self.scale.scale, stamp))
         self.aligned_speeds = comparison
         if comparison is not None:
             wheel_average, scan_average = comparison
@@ -257,13 +280,19 @@ class LocalOdometryNode(Node):
             self.rejected += 1
             self.quality = {'reason': 'scan gap or reversed stamp', 'valid': False}
             return
-        prior = self.motion_prior(previous[0], stamp)
+        prior = self.motion_prior(previous[0], stamp, prefer_wheels=self.allow_partial)
         # Raw gyro timing/scale is not established. A disagreement invalidates that
         # prior, not an independently observable scan match (especially in turns).
         gyro_prior_available = yaw_delta is not None
         if yaw_delta is not None and abs(float(yaw_delta) / dt - self.velocity[2]) < 0.2:
             prior[2] = float(yaw_delta)
-        match = self.matcher.match(previous[1], points, sensor_motion(prior, self.mount))
+        wheel_ready = all(b.at(previous[0], extrapolation=0) is not None
+                          and b.at(stamp, extrapolation=0) is not None
+                          for b in self.wheels.history.values())
+        partial = (self.allow_partial and self.scale.scale is not None
+                   and wheel_ready and gyro_prior_available)
+        match = self.matcher.match(previous[1], points, sensor_motion(prior, self.mount),
+                                   allow_partial=partial)
         retried = False
         if not match.valid:
             # A poor wheel/last-frame initial guess is not a failed sensor scan.
@@ -279,6 +308,7 @@ class LocalOdometryNode(Node):
             'valid': match.valid, 'reason': match.reason, 'residual_m': match.residual_m,
             'overlap': match.overlap, 'condition': match.condition,
             'correspondences': match.correspondences,
+            'partial_geometry': match.partial_geometry,
             'gyro_prior_available': gyro_prior_available,
             'prior_motion': prior.tolist(), 'retried_from_independent_seed': retried,
         }
@@ -332,7 +362,7 @@ class LocalOdometryNode(Node):
         pose.pose.covariance = full.ravel().tolist()
         self.pose_pub.publish(pose)
         old, new = self.wheels.position(previous[0]), self.wheels.position(stamp)
-        if old is not None and new is not None:
+        if old is not None and new is not None and not match.partial_geometry:
             self.scale.observe(dt, new - old, motion)
         if self.scale.scale != self.last_scale and self.scale.scale is not None:
             self.last_scale = self.scale.scale
@@ -342,7 +372,7 @@ class LocalOdometryNode(Node):
             (self.output_dir / 'encoder_calibration.json').write_text(
                 json.dumps(calibration, indent=2) + '\n')
 
-    def motion_prior(self, start, end):
+    def motion_prior(self, start, end, prefer_wheels=False):
         """Use calibrated wheel displacement even after a repeated scan reports zero.
 
         This seeds ICP only; it does not certify a LiDAR measurement. Encoder
@@ -364,7 +394,7 @@ class LocalOdometryNode(Node):
             if all(a is not None and b is not None for a, b in pairs):
                 distance = float(sum(b-a for a, b in pairs)/len(pairs))*self.scale.scale
                 rate = distance/(end-start)
-                consistent = (not averaged or abs(velocity[0]) < .3
+                consistent = (prefer_wheels or not averaged or abs(velocity[0]) < .3
                               or abs(rate-velocity[0]) <= .5+.35*abs(velocity[0]))
                 if (math.isfinite(distance) and abs(rate) <= self.max_speed and consistent):
                     motion[0] = distance

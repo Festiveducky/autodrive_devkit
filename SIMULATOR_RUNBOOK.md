@@ -1,13 +1,177 @@
 # Simulator and diagnostics runbook
 
-Last updated: 2026-10-25. This is the reproducible testing reference for future sessions.
+Last updated: 2026-10-27. This is the reproducible testing reference for future sessions.
 
-**Latest racing checkpoint:** the bridge is preserved and the pure-pursuit controller
-is disarmed. Use the `racing_pure_pursuit.yaml` / frozen scan-map workflow documented
-later in this file for racing comparisons. The identical-scan suppression experiment
-was rejected and removed after live failure. Retained functional suite: 165 tests.
-Latest driving evidence and unresolved gates are summarized at the top of
-`RACING_PROGRESS.md`; the mapping workflow below is not the currently selected driver.
+**Latest localization fix:** weak-axis search now grows with unobserved travel,
+capped at 1.5 m; ordinary local ICP bounds and lateral/yaw correction gates remain
+unchanged. Recorded failure replay passes; two saved-map route circuits at the
+2 m/s envelope passed without collisions or localization stops. Full details,
+mathematics, limitations and evidence are at the top of RACING_PROGRESS.md.
+All driving processes were stopped after validation.
+
+**Automatic pace defaults (latest):** map/plan/localize once, acquire at
+0.5 -> 1.0 -> 1.5 -> 2.0 m/s, then request another 0.5 m/s after each two clean
+route laps. `maximum_pace` defaults to 12 m/s but is clipped to the cached route's
+configured grip/steering-rate/acceleration/braking speed-profile peak. A final
+partial increase is allowed. Two clean laps at that effective ceiling trigger
+`maximum_pace_validated` and a controlled stop. `race_laps=0` (default) permits
+running until that gate; an explicit positive race_laps stops earlier if reached.
+The path is never replanned in the racing loop. This validates the chosen model
+envelope, not the unknown physical friction limit.
+
+Verified replay command (run only while the car is stopped; use the source path
+explicitly in PYTHONPATH when comparing unbuilt changes against installed code):
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+base=/home/autodrive_devkit/src/autodrive_devkit
+root="$base/diagnostics/localization_trace_20261027T163646Z"
+cd "$base"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+PYTHONPATH="$base:$PYTHONPATH" python3 scripts/replay_map_localizer.py \
+  "$root/run" "$root/bag" --stop-after 24 --output "$root/run/recovered_replay.json"
+```
+
+For a future targeted recording, start the command below before launching the
+combined stack; choose a fresh host-persistent output path. Stop this recorder
+with SIGINT to its verified owned PID after the run so metadata flushes cleanly.
+Do not use simulator odometry to initialize/control/localize; it is evaluation
+data only. This exact topic set was recorded successfully for the current fix.
+
+```bash
+ros2 bag record -o "$base/diagnostics/FRESH_RECORDING/bag" \
+  /clock /tf /tf_static /autodrive/roboracer_1/lidar /autodrive/roboracer_1/odom \
+  /local_odometry/lidar_odometry /local_odometry/filtered /local_odometry/status \
+  /pose /map_localization/status /nmpc/status /race_session/status
+```
+
+**Reboot recovery verified:** Windows localhost:4567 connection had returned WinError
+10055 while the same bridge connection succeeded inside Docker. User chose to
+restart Windows rather than inspect unrelated applications. No network settings
+were changed and no unrelated processes were closed. After resume, limit the
+network check to this port/bridge; do not inventory the user's computer. The
+passive bridge was stopped. After reboot, Docker/container startup, the narrow
+Windows localhost TCP check and actual Unity sensor transport all succeeded.
+Reference footprint restoration is now implemented and passed saved-map checks;
+see the top checkpoint in RACING_PROGRESS.md for the current live trial.
+
+Planner feasibility restoration may repair a reference before curvature descent.
+The first accepted replacement must already satisfy dense full-body clearance;
+steering can be restored over subsequent private steps. If a linearized clearance
+prediction is optimistic, retry from the unchanged iterate with the observed
+model error and additional critical footprint samples. Physical clearance is
+unchanged, and no unsafe reference can become an exported fallback. This planning
+work runs while stopped, once per map. Reports label feasibility_restored explicitly.
+
+**New-track single invocation:** after building and selecting Unity Autonomous at
+its reset start, run the command below. Do not also start a bridge or wall follower.
+It maps, stops automatically for saving/planning, switches to static localization
+at the current mapped pose, then runs progressively faster laps without a reset.
+The first live end-to-end validation is in progress; see `RACING_PROGRESS.md`.
+
+After a pause, start the bridge first, then bundle Reset + Autonomous + Connect
+into one user prompt whenever possible. Do not request a reset between normal
+mapping and racing phases. Tracker acquisition begins at 0.5 m/s and advances in
+at most 0.5 m/s steps, with fresh sustained alignment at every step; direct
+0.5-to-2.0 m/s requests are rejected by the rolling pace guard.
+
+Current combined defaults use `racing_combined.yaml`: the established grip/throttle
+settings with 0.52 rad steering authority for sharp tracks. The old standalone
+`racing_grip_profile.yaml` remains at 0.35 rad. Offline planning and online tracking
+both apply the configured steering slew limit to their cached speed envelope;
+acceleration/braking passes still smooth the result. Paths are calculated once
+while stationary, not recomputed per control callback.
+
+Mapping raster defaults are 5 cm and `min_pass_through: 0` (at least one observed
+ray, because Karto uses a strict greater-than test). Zero-observation cells remain
+unknown and blocked. This resolves beam-sampling holes in the recorded new-track
+map without filling unknown cells. The saved-data replay passes final full-body,
+seam and steering validation; fresh end-to-end Unity validation is still pending.
+
+After a pause, Docker Desktop may be stopped. This host's verified executable is
+`%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe`, not the Program Files
+path. Start it hidden, then `docker start roboracer-feature1-live` if the retained
+container is exited. Starting the container alone does not start the driving stack.
+
+```bash
+source /opt/ros/humble/setup.bash
+source /tmp/mapping_ws/install/setup.bash
+bash /home/autodrive_devkit/src/autodrive_devkit/scripts/run_map_and_race.sh
+```
+
+This session's verified staged workspace is `/tmp/mapping_ws`; after a normal build
+in `/home/autodrive_devkit`, source that workspace's `install/setup.bash` instead.
+Unity may reconnect automatically; otherwise press Connect when the bridge listens
+on port 4567. Physics-time mode is enabled by this launch. Starts mapping at 1.5 m/s,
+racing at 2 m/s, up to 5.5 m/s after two clean route lengths per 0.5 m/s increase;
+stops automatically after 20 full racing route lengths. `race_laps:=0` runs until
+interrupted. Adjust `mapping_speed`, `initial_pace`, `maximum_pace`, `race_laps` as
+launch arguments. Use a new `output_dir` for every run; evidence is never overwritten.
+
+`meters_per_encoder_unit:=0.0` (default) restores `calibration_file`. A positive
+explicit conversion instead selects a vehicle prior and ignores that file. Current
+comparison command adds `meters_per_encoder_unit:=0.059`, the nominal wheel-radius
+prior for radian encoders. This trial is not yet validated as a replacement default;
+the old calibration JSON is preserved. Do not silently restore both conversion modes.
+
+There is one actuator owner `/race_driver`, with the mapping process fully exited
+before the racing process starts. Bridge/frontend/EKF remain alive through normal
+handoff. SLAM exits before static localization starts. No mapping or path planning
+runs during racing; pace updates only the cached velocity envelope. Ctrl+C disarms
+and stops owned children. The bridge watchdog still rejects stale/multiple writers.
+
+After localization, the coordinator now records `acquiring_path` and uses a
+0.5 m/s ceiling (or a lower requested initial pace). It requires measured lateral
+error <0.10 m and heading error <0.12 rad for 0.75 physical seconds before releasing
+the initial racing pace. This avoids accelerating while joining the line from a
+mapping stop. No reset is required. The phase times out stopped after 30 s; faults
+and stale/recovering localization cannot pass it. Live validation is pending.
+
+Lap return is latched independently of stopping location. Mapping continues until
+the current speed/steering predict a clear zero-throttle full-body stopping sweep
+for 0.3 s; this avoids parking halfway out of a hairpin. The prediction uses the
+existing conservative coasting prior and steering-hold expiry, not active braking.
+The post-stop tracker clearance check remains independent and mandatory.
+
+Static localization accepts partial map geometry only with the valid synchronized
+frontend prior: parallel walls correct lateral position/yaw while calibrated
+odometry carries distance along the corridor. Status includes partial_geometry and
+distance_since_full_match_m, and published covariance is larger in the weak mode.
+Empty/lost/rank-one scans and failed residual/innovation gates still reject.
+
+Map localization first performs Huber alignment, then polishes the inlier system.
+Status reports both `raw_residual_m` and inlier `residual_m`; overlap counts inliers
+over all finite returns. Gross minority correspondences cannot veto an otherwise
+consistent fit, while the existing RMS and minimum-overlap gates still reject
+broad map mismatch. No rejected fit is published as a map measurement.
+
+Formal 3D Hessian rank is insufficient for raster walls. Localization also reports
+`normal_diversity`: the smaller eigenvalue of weighted 2D wall-normal information
+divided by its trace. Below 0.02, it carries weak translation from synchronized
+odometry and fits strong translation/yaw. This prevents pixel stair steps from
+acting as forward-position landmarks. The check is independent of map orientation
+and yaw/translation units. Do not bypass it with a larger residual/search gate.
+The new exporter scripts/export_karto_scans.cpp builds with the same includes and
+libraries as replay_karto_dataset.cpp below; run `/tmp/export_karto_scans PREFIX
+OUTPUT.jsonl` while stopped to audit actual stored scans. It does not drive.
+
+Offline corridor extraction uses the known stopped pose to choose its observed-
+free connected component. Disconnected exterior observations remain disconnected;
+no cells are filled or joined to create a route. Unseeded extraction still rejects
+significant component ambiguity. A selected component must be a closed single-
+infield circuit, and the entire generated path must pass the existing dense checks.
+
+When ending a trial manually, disable the driver and wait for the supervisor to
+exit before sending another interrupt or starting a replacement. Disabling can
+already trigger supervisor cleanup; a second interrupt during its child waits can
+leave background processes. Confirm owned PIDs/parameter paths before terminating
+any leftovers. The duplicate-stack guard must remain enabled.
+
+In long parallel-wall starts, the combined frontend enables partial scan geometry:
+LiDAR corrects observed lateral/yaw modes while synchronized calibrated encoders and
+IMU seed the unobservable forward mode, with inflated covariance. It does not use
+such partial scans to learn wheel conversion. Empty/bad/stale scans remain failures.
 
 Read `RACING_PROGRESS.md` for current acceptance results. Features 3-5 now have one
 integrated mapping/localization launch; use the new workflow below for normal driving.
@@ -1401,3 +1565,66 @@ Changing calibration or resetting origin while driving is not an experiment.
 Verified runtime frontend: `$root/frozen_frontend/frontend.log`; fixed-calibration
 baseline recording: `$root/drive_frozen_baseline` (five crossings, zero collisions).
 Do not run tests, builds, offline planning, fits or plots during a live drive.
+
+### Paused for a different track
+
+The final fixed-calibration candidate completed eight crossings with zero collisions
+and no controller faults, best 7.426600 s. Driver was disarmed and stationary at the
+user's stop request. Bridge remains running; no further pace trials should auto-start.
+For the next track, create a new recording/map directory, remap, validate closure and
+relocalization, and regenerate corridor/path before enabling saved-path tracking.
+The current map and `planning_lap_time_v5_rate075/path.npz` belong to the old track.
+Do not reuse their localization origin on the replacement track. Preserve recordings
+for comparison; generated diagnostics remain ignored by Git.
+
+### Confirmed Karto maximum-edge defect and isolated overlay (2026-10-26)
+
+The native regression `scripts/test_karto_raster_edges.cpp` constructs ideal parallel
+wall scans directly in Karto. It needs no ROS graph, TF, odometry or controller.
+Installed SLAM Toolbox 2.6.10 produces 0 positive-wall occupied cells and 122 negative;
+a source-only inclusive-dimensions patch produces 122/122. Original output dimensions
+405x56 become 406x57. This proves a raster defect independently of vehicle behavior.
+Do not substitute lower scan agreement or invented occupied borders for the fix.
+
+Docker currently cannot reach GitHub, so source was fetched on the Windows host:
+
+```powershell
+$slamArchive = Join-Path $env:TEMP 'roboracer-slam-toolbox-2.6.10.tar.gz'
+Invoke-WebRequest -Uri 'https://codeload.github.com/SteveMacenski/slam_toolbox/tar.gz/refs/tags/2.6.10' -OutFile $slamArchive
+Get-FileHash -Algorithm SHA256 -LiteralPath $slamArchive
+docker cp $slamArchive roboracer-feature1-live:/tmp/slam-toolbox-2.6.10.tar.gz
+```
+
+Verified archive SHA256:
+`1a69a6db1473e4c2cabe34e3fd38186fcde3f5bacf00e5e9fcfa0b6b43263303`.
+For a new container, extract to a new empty source folder and build while stationary:
+
+```bash
+source /opt/ros/humble/setup.bash
+base=/home/autodrive_devkit/src/autodrive_devkit
+mkdir -p /tmp/slam_edge_ws/src/slam_toolbox
+tar -xzf /tmp/slam-toolbox-2.6.10.tar.gz --strip-components=1 -C /tmp/slam_edge_ws/src/slam_toolbox
+python3 "$base/scripts/patch_karto_bounds.py" /tmp/slam_edge_ws/src/slam_toolbox
+cd /tmp/slam_edge_ws
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+colcon build --packages-select slam_toolbox --executor sequential --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+```
+
+Verified build took 3 min 43 s. Installed system package is unchanged. This older
+colcon does not support `--allow-overriding`. Source the Devkit setup first, then the
+patched SLAM `install/local_setup.bash`; check `ros2 pkg prefix slam_toolbox` resolves
+to `/tmp/slam_edge_ws/install/slam_toolbox`. The single-invocation wrapper does this
+and refuses to run if the overlay is absent. Normal handoff needs no additional
+commands, bridge restart or physical reset. Temporary bootstrap without full map
+agreement was removed after confirming the raster defect; full stationary agreement
+is required again. A fresh container needs the overlay build restored first.
+
+### Sharp-turn mapping preview
+
+Normal mapping uses the retained gap follower on straights. Sharp openings activate
+full-scan gap selection plus 13 bicycle-arc footprint checks, using the unchanged
+0.52 rad steering limit. The speed PI uses free distance along the chosen curve.
+It must begin turning before reaching a wall; no forward-only controller can recover
+from every stopped pose. A synthetic mirrored 120/150-degree suite and live first
+hairpin test passed; overall map/handoff validation remains separate. The first live
+hairpin traversal had zero collisions and scan/map agreement 1.0.

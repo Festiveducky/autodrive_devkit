@@ -30,7 +30,7 @@ from autodrive_roboracer.nonlinear_mpc import (
     actuator_angle_at,
     coasting_steering,
 )
-from autodrive_roboracer.racing_reference import RacingReference, SpeedLimits
+from autodrive_roboracer.racing_reference import RacingReference, SpeedLimits, speed_profile
 from autodrive_roboracer.track_geometry import (
     TrackMap, PlanningConfig, load_validated_path, footprint_world, footprint_offsets,
 )
@@ -85,7 +85,14 @@ class NMPCTrackerNode(Node):
             maximum=self.pace, friction=self.config.friction,
             grip_fraction=self.config.grip_fraction,
             lateral_acceleration=self.config.lateral_acceleration,
-            acceleration=self.config.acceleration, deceleration=self.config.coast_deceleration))
+            acceleration=self.config.acceleration, deceleration=self.config.coast_deceleration,
+            steering_rate=self.config.steering_rate,
+            wheelbase=self.config.lf+self.config.lr))
+        # Calculate once. Raising pace beyond this value cannot improve this
+        # route under the configured grip/acceleration/actuator envelope.
+        self.unrestricted_profile_peak = float(np.max(speed_profile(
+            self.route.s, self.route.curvature, self.route.length,
+            replace(self.route.limits, maximum=self.config.maximum_speed))))
         if self.pace > self.config.maximum_speed:
             raise ValueError('pace exceeds configured vehicle speed limit')
         if np.max(np.abs(self.route.curvature)) > (
@@ -531,14 +538,16 @@ class NMPCTrackerNode(Node):
         samples = self.wheel_samples
         fallback = getattr(self, 'fused_speed_samples', None)
         if (fallback is not None and fallback.samples
-                and (not samples.samples or now-samples.samples[-1][0] > .15)):
+                and (not samples.samples
+                     or now-samples.samples[-1][0] > self.config.sensor_timeout)):
             samples = fallback
         ground = getattr(self, 'ground_speed_samples', None)
         if ground is not None and ground.samples and now-ground.samples[-1][0] < .2:
             ground_speed = float(ground.samples[-1][1])
             current_speed = float(samples.samples[-1][1]) if samples.samples else 0.
             wheels_fresh = (self.wheel_samples.samples
-                            and now-self.wheel_samples.samples[-1][0] <= .15)
+                            and now-self.wheel_samples.samples[-1][0]
+                            <= self.config.sensor_timeout)
             # A low scan-motion estimate is not evidence that a fresh calibrated
             # encoder overestimates speed. Repeated/uneven scan updates can make
             # that substitution dangerously accelerate a moving car. Wheel lock
@@ -702,6 +711,7 @@ class NMPCTrackerNode(Node):
                         np.array([math.cos(state[2]), math.sin(state[2])])
                     self.progress, tracking_error, angle_error = self.route.project(
                         rear, state[2], self.progress)
+                    self.heading_error = angle_error
                     body = footprint_world(rear[None, :], state[2:3],
                                            footprint_offsets(self.vehicle, dense=True))
                     if (tracking_error > self.config.maximum_tracking_error
@@ -828,7 +838,9 @@ class NMPCTrackerNode(Node):
                       None if not self.wheel_samples.samples else time.monotonic()-self.wheel_time),
                   'reason': reason, 'fault': self.fault, 'pace_m_s': self.pace,
                   'route_length_m': self.route.length,
+                  'unrestricted_profile_peak_m_s': self.unrestricted_profile_peak,
                   'speed_m_s': speed, 'tracking_error_m': tracking_error,
+                  'heading_error_rad': getattr(self, 'heading_error', None),
                   'control_dt_s': dt,
                   'duplicate_physics_ticks': self.duplicate_physics_ticks,
                   'speed_loop_reference_m_s': self.speed_loop.reference,

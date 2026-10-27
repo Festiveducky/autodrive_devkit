@@ -153,6 +153,14 @@ class CoherentStateTests(unittest.TestCase):
         state = NMPCTrackerNode.matched_state(node)
         self.assertEqual(node.motion_source, 'wheel')
         self.assertEqual(state[3], 5.)
+        # A 200 ms wheel sample still satisfies the configured 300 ms timeout.
+        # The former hidden 150 ms source-switch threshold selected the false
+        # scan low even though propagation explicitly accepted these wheels.
+        wheels.samples.pop()
+        wheels.samples.pop()
+        state = NMPCTrackerNode.matched_state(node)
+        self.assertEqual(node.motion_source, 'wheel')
+        self.assertEqual(state[3], 5.)
         node.stopping = True
         state = NMPCTrackerNode.matched_state(node)
         self.assertEqual(node.motion_source, 'scan_ground_speed')

@@ -71,6 +71,19 @@ class TimingLineTests(unittest.TestCase):
             optimize_time_line(grid, corridor, PlanningConfig(), SpeedLimits(),
                                np.zeros(48), steering_limit=.02)
 
+    def test_reserved_steering_rate_is_used_by_the_objective_speed_envelope(self):
+        grid, corridor = synthetic_corridor((3.2, 2.4))
+        limits = SpeedLimits(maximum=5., friction=1., grip_fraction=.95,
+                             lateral_acceleration=8.5, acceleration=1.5, deceleration=1.5,
+                             steering_rate=1.)
+        path, _, report = optimize_time_line(
+            grid, corridor, PlanningConfig(), limits, np.zeros(48), max_iterations=1,
+            steering_rate_fraction=.5)
+        actual_limits = SpeedLimits(**report['velocity_limits'])
+        self.assertLessEqual(actual_limits.steering_rate,
+                             report['planning_steering_rate_budget_rad_s'])
+        self.assertAlmostEqual(timed_path(path, actual_limits)[0], report['estimated_lap_s'])
+
     def test_inexact_solver_step_cannot_bypass_corridor_or_dense_validation(self):
         grid, corridor = synthetic_corridor()
         solver = SimpleNamespace(setup=lambda **kwargs: None, solve=lambda **kwargs:

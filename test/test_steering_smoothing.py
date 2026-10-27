@@ -1,0 +1,43 @@
+"""Time-driven smoothing across arbitrary track frames, without changing grip limits."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+
+from autodrive_roboracer.lap_time_sqp import timed_path
+from autodrive_roboracer.minimum_curvature import path_from_offsets
+from autodrive_roboracer.racing_reference import SpeedLimits
+from autodrive_roboracer.steering_smoothing import smooth_steering_seed
+from autodrive_roboracer.track_geometry import PlanningConfig, validate_path
+from test_lap_time_planning import synthetic_corridor
+
+
+def test_wavy_steering_is_removed_only_when_the_validated_speed_envelope_improves():
+    limits = SpeedLimits(maximum=6., friction=1., grip_fraction=.95,
+                         lateral_acceleration=8.5, acceleration=1.5, deceleration=1.5,
+                         steering_rate=1.)
+    for origin, clockwise in (((0., 0., 0.), True), ((2., -3., .7), False)):
+        grid, corridor = synthetic_corridor(origin=origin, clockwise=clockwise)
+        initial = .02*np.sin(np.arange(48)*2*np.pi*12/48)
+        before = timed_path(path_from_offsets(corridor, initial), limits)[0]
+        offsets, history = smooth_steering_seed(
+            grid, corridor, PlanningConfig(), limits, initial, iterations=4)
+        line = path_from_offsets(corridor, offsets)
+        assert validate_path(grid, line, PlanningConfig())['valid']
+        assert timed_path(line, limits)[0] < .99*before
+        assert history and all(h['after_s'] < h['before_s'] for h in history)
+        np.testing.assert_allclose(initial, .02*np.sin(np.arange(48)*2*np.pi*12/48))
+
+
+def test_bad_solver_proposal_cannot_replace_the_validated_source():
+    grid, corridor = synthetic_corridor()
+    source = np.zeros(48)
+    for proposal in (np.full(48, 1000.), np.full(48, float('nan')), None):
+        solver = SimpleNamespace(setup=lambda **kw: None, solve=lambda **kw:
+                                 SimpleNamespace(x=proposal, info=SimpleNamespace(status_val=1)))
+        with patch('autodrive_roboracer.steering_smoothing.osqp.OSQP', return_value=solver):
+            offsets, history = smooth_steering_seed(
+                grid, corridor, PlanningConfig(), SpeedLimits(), source, iterations=1)
+        np.testing.assert_array_equal(offsets, source)
+        assert history == []

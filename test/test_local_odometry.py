@@ -8,7 +8,7 @@ import numpy as np
 from autodrive_roboracer.local_odometry import (
     EncoderScale, PointToLineMatcher, TimedBuffer, WheelTracker, body_motion,
     compose, inverse, motion_velocity, scan_points, sensor_motion,
-    twist_covariance, integrate_pose,
+    twist_covariance, integrate_pose, rotation,
 )
 
 
@@ -113,6 +113,21 @@ class MatcherTests(unittest.TestCase):
         self.assertFalse(matcher.match(np.empty((0, 2)), points).valid)
         with self.assertRaises(ValueError):
             PointToLineMatcher(max_residual=0)
+
+    def test_partial_corridor_fit_keeps_wheel_prior_and_inflates_uncertainty(self):
+        x = np.linspace(-5, 5, 200)
+        points = np.vstack((np.column_stack((x, np.ones_like(x))),
+                            np.column_stack((x[::-1], -np.ones_like(x)))))
+        truth = np.array([.10, .02, .01])
+        current = (points-truth[:2]) @ rotation(truth[2])
+        matcher = PointToLineMatcher()
+        result = matcher.match(points, current, [.06, 0, 0], allow_partial=True)
+        self.assertTrue(result.valid, result.reason)
+        self.assertTrue(result.partial_geometry)
+        self.assertAlmostEqual(result.motion[0], .06, delta=.002)
+        np.testing.assert_allclose(result.motion[1:], truth[1:], atol=.002)
+        self.assertGreater(result.covariance[0, 0], 100*result.covariance[1, 1])
+        self.assertFalse(matcher.match(points, current, allow_partial=True).valid)
 
     def test_propagated_twist_covariance_is_positive(self):
         covariance = twist_covariance(np.array([.1, .02, .01]), np.eye(3) * .001,

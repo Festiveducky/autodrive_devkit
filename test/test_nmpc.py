@@ -134,6 +134,7 @@ class ReferenceTests(unittest.TestCase):
         self.assertTrue(reference.has_preview_obstacle(p[None], reference.length-.1, .5, vehicle))
         p, _, _, _ = reference.at(6.)
         self.assertFalse(reference.has_preview_obstacle(p[None], 1., 2., vehicle))
+
     def test_launch_preview_does_not_run_ahead_at_target_speed(self):
         reference = RacingReference(circle(), SpeedLimits(maximum=1.5, acceleration=1.2))
         p, yaw, _, _ = reference.at(0.)
@@ -162,6 +163,31 @@ class ReferenceTests(unittest.TestCase):
         difference = np.roll(v, -1)**2-v*v
         self.assertTrue(np.all(difference <= 2*.6*.1+1e-8))
         self.assertTrue(np.all(-difference <= 2*.25*.1+1e-8))
+
+    def test_steering_slew_cap_wraps_and_preserves_acceleration_limits(self):
+        s = np.linspace(0., 20., 200, endpoint=False)
+        k = np.sin(2*np.pi*s/20.)*.5
+        k[:3] = 1.2  # Sharp transition straddles the periodic seam.
+        limits = SpeedLimits(maximum=4., friction=2., grip_fraction=.9,
+                             lateral_acceleration=15., acceleration=1.5,
+                             deceleration=1., steering_rate=1., wheelbase=.33)
+        v = speed_profile(s, k, 20., limits)
+        delta = np.arctan(limits.wheelbase*k)
+        slew = abs(np.roll(delta, -1)-delta)/.1*np.maximum(v, np.roll(v, -1))
+        self.assertLessEqual(slew.max(), limits.steering_rate+1e-8)
+        self.assertLess(v[-1], limits.maximum)
+        difference = np.roll(v, -1)**2-v*v
+        self.assertTrue(np.all(difference <= 2*limits.acceleration*.1+1e-8))
+        self.assertTrue(np.all(-difference <= 2*limits.deceleration*.1+1e-8))
+        self.assertTrue(np.isfinite(v).all())
+        self.assertGreater(v.min(), 0.)
+
+    def test_constant_curvature_does_not_add_a_steering_slew_slowdown(self):
+        s = np.arange(100)*.1
+        plain = SpeedLimits(maximum=4.)
+        slew = SpeedLimits(maximum=4., steering_rate=1.)
+        np.testing.assert_allclose(speed_profile(s, np.full(100, .3), 10., plain),
+                                   speed_profile(s, np.full(100, .3), 10., slew))
 
     def test_speed_preview_slows_before_corner_and_wraps_without_early_acceleration(self):
         route = RacingReference.__new__(RacingReference)

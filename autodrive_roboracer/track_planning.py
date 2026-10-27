@@ -74,7 +74,7 @@ def plot_outputs(grid, corridor, path, config, root, optimized=True):
     ax.plot(*np.vstack((ref_points, ref_points[0])).T, color='cyan', linestyle='--',
             linewidth=1, label='Conservative reference')
     ax.plot(*np.vstack((line, line[0])).T, color='darkorange', linewidth=2,
-            label='Validated minimum-curvature line' if optimized else 'Conservative reference')
+            label='Validated planned line' if optimized else 'Conservative reference')
     indices = np.arange(0, len(line), max(1, len(line)//26))
     s, _, heading, _, _ = arc_samples(path)
     rectangle = np.array([[-config.body_rear, -config.body_half_width],
@@ -86,7 +86,7 @@ def plot_outputs(grid, corridor, path, config, root, optimized=True):
     for body in bodies:
         ax.plot(*body.T, color='darkorange', alpha=.55, linewidth=.7)
     ax.scatter(*line[0], color='magenta', s=30, zorder=4, label='Seam')
-    ax.set_title('Minimum-curvature route and car footprints (no speed profile yet)' if optimized
+    ax.set_title('Planned route and car footprints (no speed profile yet)' if optimized
                  else 'Conservative reference footprint; see report for optimization status')
     ax.legend(fontsize=8, loc='upper center', ncol=3)
     fig.tight_layout()
@@ -102,7 +102,7 @@ def plot_outputs(grid, corridor, path, config, root, optimized=True):
     fig.colorbar(collection, ax=ax, label='Absolute curvature (1/m)')
     t = np.linspace(0, ref.period, 2000, endpoint=False)
     chart.plot(t, ref.evaluate(t)[2], color='teal', alpha=.8, label='Reference')
-    chart.plot(t, path.evaluate(t)[2], color='darkorange', label='Optimized')
+    chart.plot(t, path.evaluate(t)[2], color='darkorange', label='Planned')
     chart.axhline(config.curvature_limit, color='red', linestyle=':', label='Steering limit')
     chart.axhline(-config.curvature_limit, color='red', linestyle=':')
     chart.set_xlabel('Reference loop parameter (m); shared phase comparison')
@@ -161,7 +161,8 @@ def generate(map_file, output, config, clockwise=True, start=(0., 0.), corridor_
                           corridor.left_width+corridor.right_width)),
                       simulator_tracking_validated=False, speed_profile_available=False)
         (root/'report.json').write_text(json.dumps(report, indent=2, allow_nan=False)+'\n')
-        plot_outputs(grid, corridor, line, config, root, report['optimized'])
+        plot_outputs(grid, corridor, line, config, root,
+                     report['optimized'] or report.get('feasibility_restored', False))
         return report
     except Exception as exc:
         # Failure is visible, and no partially generated path is advertised as validated.

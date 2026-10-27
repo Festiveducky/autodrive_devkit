@@ -14,6 +14,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')), # Launch files
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
+        (os.path.join('share', package_name, 'config'), glob('config/*.json')),
         (os.path.join('share', package_name, 'rviz'), glob('rviz/*.rviz')), # RViz configuration files
     ],
     install_requires=['setuptools'],
@@ -37,6 +38,7 @@ setup(
             'plan_lap_time = autodrive_roboracer.lap_time_planning:main',
             'nmpc_tracker_node = autodrive_roboracer.nmpc_tracker_node:main',
             'map_localization_node = autodrive_roboracer.map_localization_node:main',
+            'race_session_node = autodrive_roboracer.race_session_node:main',
         ],
     },
 )

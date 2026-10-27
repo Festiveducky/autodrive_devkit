@@ -14,7 +14,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data, Rel
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid
 from sensor_msgs.msg import LaserScan
-from slam_toolbox.srv import SaveMap, SerializePoseGraph
+from slam_toolbox.srv import SerializePoseGraph
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
@@ -22,6 +22,7 @@ from tf2_ros import Buffer, TransformListener, TransformException
 
 from autodrive_roboracer.local_odometry import rotation, scan_points, compose
 from autodrive_roboracer.ros_timing import wall_timer
+from autodrive_roboracer.map_io import save_occupancy
 
 
 class MappingSessionNode(Node):
@@ -63,7 +64,6 @@ class MappingSessionNode(Node):
                                      lambda m: self.corrected_poses.append(m),
                                      QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.graph_client = self.create_client(SerializePoseGraph, '/slam_toolbox/serialize_map')
-        self.map_client = self.create_client(SaveMap, '/slam_toolbox/save_map')
         self.create_service(Trigger, '/mapping_session/save', self.save)
         wall_timer(self, .2, self.report)
 
@@ -91,7 +91,12 @@ class MappingSessionNode(Node):
         if not np.any(data >= 65):
             return
         self.grid = msg
-        self.field = distance_transform_edt(data < 65) * msg.info.resolution
+        # SLAM crops the raster to observed cells. Returns just beyond the last
+        # pixel still need distance to the actual occupied edge, not infinity.
+        # This padding is only a query domain; it creates no occupied/free map cells.
+        self.field_padding = math.ceil(.2/msg.info.resolution)
+        self.field = distance_transform_edt(np.pad(
+            data < 65, self.field_padding, constant_values=True)) * msg.info.resolution
 
     def report(self):
         agreement = 0.0
@@ -139,8 +144,9 @@ class MappingSessionNode(Node):
             angle = 2 * math.atan2(origin.orientation.z, origin.orientation.w)
             cells = np.floor(((world - [origin.position.x, origin.position.y])
                               @ rotation(angle)) / self.grid.info.resolution).astype(int)
-            inside = ((cells[:, 0] >= 0) & (cells[:, 0] < self.grid.info.width)
-                      & (cells[:, 1] >= 0) & (cells[:, 1] < self.grid.info.height))
+            cells += self.field_padding
+            inside = ((cells[:, 0] >= 0) & (cells[:, 0] < self.field.shape[1])
+                      & (cells[:, 1] >= 0) & (cells[:, 1] < self.field.shape[0]))
             distances = np.full(len(points), math.inf)
             distances[inside] = self.field[cells[inside, 1], cells[inside, 0]]
             agreement = float(np.mean(distances < 0.15)) if len(points) >= 35 else 0.0
@@ -177,11 +183,11 @@ class MappingSessionNode(Node):
         self.log.flush()
 
     def save(self, request, response):
-        if self.saving or self.grid is None or not self.graph_client.service_is_ready() \
-                or not self.map_client.service_is_ready():
+        if self.saving or self.grid is None or not self.graph_client.service_is_ready():
             response.success, response.message = False, 'map/services unavailable or save pending'
             return response
         self.saving = True
+        grid = self.grid
         prefix = str(self.root / ('track_' + str(time.time_ns())))
         self.save_status = 'pending: ' + prefix
         graph = SerializePoseGraph.Request()
@@ -192,7 +198,11 @@ class MappingSessionNode(Node):
             try:
                 reply = result.result()
                 if reply.result != 0:
-                    raise RuntimeError(f'occupancy save returned {reply.result}')
+                    raise RuntimeError(f'graph save returned {reply.result}')
+                p, q = grid.info.origin.position, grid.info.origin.orientation
+                save_occupancy(prefix, np.asarray(grid.data).reshape(
+                    grid.info.height, grid.info.width), grid.info.resolution,
+                    [p.x, p.y, 2*math.atan2(q.z, q.w)])
                 artifacts = {suffix: Path(prefix + suffix).is_file()
                              for suffix in ('.posegraph', '.data', '.yaml', '.pgm')}
                 manifest = dict(self.status, artifacts=artifacts, prefix=prefix,
@@ -205,18 +215,7 @@ class MappingSessionNode(Node):
                 self.save_status = 'failed: ' + str(exc)
             self.saving = False
 
-        def graph_done(result):
-            try:
-                reply = result.result()
-                if reply.result != 0:
-                    raise RuntimeError(f'graph save returned {reply.result}')
-                occupancy = SaveMap.Request()
-                occupancy.name.data = prefix
-                self.map_client.call_async(occupancy).add_done_callback(complete)
-            except Exception as exc:
-                self.save_status, self.saving = 'failed: ' + str(exc), False
-
-        future.add_done_callback(graph_done)
+        future.add_done_callback(complete)
         response.success = True
         response.message = 'save requested; check /mapping_session/status: ' + prefix
         return response

@@ -1,8 +1,790 @@
 # Racing implementation progress
 
-Last updated: 2026-10-26. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
+Last updated: 2026-10-27. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
 
-## Latest checkpoint: fair racing-line comparison
+## Latest checkpoint: longitudinal localization recovery fixed and validated
+
+### Automatic mapping-to-maximum-pace run (2026-10-27, active)
+
+Run: `diagnostics/combined_maxpace_20261027T192609Z/run`; recorder is in sibling
+`bag/`. Supervisor PID 5042 / terminal session 5975, recorder session 1271.
+User reset, Autonomous and Connect readiness is consumed by this run. No normal
+reset is required between mapping and racing. Explicit encoder prior remains
+0.059; no calibration/profile/steering/clearance values were retuned.
+
+New progression semantics: default maximum_pace is the configured 12 m/s vehicle
+capacity, clipped at runtime to the peak of the route's unrestricted configured
+grip/steering-rate/acceleration/braking envelope. That peak is computed once from
+the cached route, not during control updates. The session requests +0.5 m/s after
+two clean route laps; the final increment may be smaller. After two clean laps at
+the effective maximum it records `maximum_pace_validated`, coasts on the path,
+then finishes. `race_laps=0` removes the previous 20-lap cutoff; an explicit finite
+race_laps remains an optional early bound. This is a model-constrained maximum,
+not proof of identified peak tire friction or absolute vehicle performance.
+
+Healthy command-refresh/duplicate-physics heartbeats no longer spoil clean laps
+or consume the next physical status timestamp. Real fault/recovery reports still
+invalidate a lap; no missing entire lap can earn a pace increase. New tests cover
+heartbeat/physical-stamp ordering and validation at the final partial increment.
+**274 functional tests passed**, one warning, 45.33 s; changed-file lint and colcon
+build passed. End-to-end maximum-pace trial is now under observation.
+
+### Localization failure diagnosis and correction (2026-10-27)
+
+Current state: all task-owned driving processes stopped after successful saved-map
+validation. No reset/connect request is pending. The fix is implemented; recorded
+failure replay and two live route circuits passed. Faster pace escalation and a
+fresh end-to-end mapping handoff with this fix remain separate validation gates.
+
+Evidence directory: `diagnostics/localization_trace_20261027T163646Z`.
+The unchanged baseline reproduced the stop at about 11.437 m progress. Its bag
+contains LiDAR, same-stamped raw odometry, filtered odometry, TF, map poses/status,
+controller status, clock and evaluation-only simulator odometry. This finally
+allows exact-input replay instead of tuning from status summaries.
+
+**Root cause:** a long parallel-wall section did not observe forward position.
+The odometry-to-map discrepancy grew to about 0.82 m. The old fixed 0.5 m recovery
+window excluded the correct corner alignment; its boundary fit retained only
+about 72.6% overlap. The correct fit had 100% overlap and ~0.013 m residual.
+This is a bounded-search/uncertainty problem demonstrated from recorded inputs;
+it does not establish a SLAM Toolbox implementation defect or a precise encoder
+scale error. Map metric distortion and odometry scale can both contribute.
+
+**Concept and mathematics:** for parallel walls, point-to-line residuals
+`r_i = n_i dot (R p_i + t - q_i)` barely change when the car moves along the walls.
+The normal-direction matrix has a weak eigenvector `u`; lateral position and yaw
+can remain accurate while travel along `u` drifts. Keeping a fixed small search
+window after an arbitrarily long unobserved distance incorrectly treats that
+forward prediction as certain.
+
+The localizer now uses a provisional 3% distance-scale standard deviation in this
+weak mode. After unobserved distance `d`, its search radius is
+`r = min(1.5 m, 0.15 m + 3 * 0.03 * d)`. This is a bounded uncertainty prior,
+not a learned vehicle parameter. At `d = 11.46 m`, `r` is about 1.18 m.
+Ordinary matching keeps its original bounds. Only after more than 1 m of weak
+travel, when ordinary matching fails or reaches its boundary, evaluate 5 cm
+translation seeds along `u`. Score each seed by mean squared nearest-wall
+distance clipped at 0.10 m; this cheap 1-D search seeds the existing ICP fit.
+
+A recovery must have >=95% beam overlap, <=0.025 m residual, observable geometry,
+no local-search-bound saturation, total along-axis correction within `r`, lateral
+correction <=0.15 m, and yaw correction <=0.08 rad. A large correction still needs
+three distinct mutually consistent scans (3.5 cm / 0.015 rad consistency). The
+weak covariance grows by `(0.03*d)^2`; a full accepted match resets the weak-travel
+accumulator. No corner coordinates or track-specific direction are used. An
+arbitrarily rotated/translated-map regression verifies this property.
+
+Failure modes: repeated similar corners inside the bounded uncertainty window
+can remain ambiguous; wrong geometry, absent returns, insufficient overlap or
+corrections beyond the cap remain rejected. This is not global relocalization.
+Future measured encoder calibration can replace the provisional scale prior.
+No clearance, steering, throttle or racing speed-envelope settings changed.
+
+**Recorded acceptance:** 952 paired scans; baseline 447 rejections vs two with
+the fix (the first two confirmation scans). The third confirms an approximately
+0.817 m correction, then matching continues. Replay median / p95 / maximum fit
+times: 2.24 / 6.49 / 43.05 ms, including recovery. Replay outputs:
+`run/raw_localizer_replay.json`, `run/recovered_replay.json`, `run/first_failure.npz`.
+
+**Live acceptance:** `validation_1793120171` reused the same saved map and route,
+initialized from the sensor-only replay's recovered stopped pose; no reset or
+ground-truth initialization was used. Two route circuits completed at a 2 m/s
+pace envelope, zero collisions, with only `tracking` reported while enabled.
+Peak logged localized cross-track error was 0.0352 m. Live localization fit time
+median / p95 / maximum: 3.38 / 8.84 / 23.52 ms. This run did not need a large
+weak-axis recovery; that branch is verified by the captured-failure replay and
+synthetic tests. Do not claim that live branch or faster laps were proven.
+`validation_route.png` overlays the estimated driven path against the planned
+line; its error trace is localization-based, not simulator ground-truth error.
+
+An intermediate validation timed out during computer sleep: ~0.8 simulation
+seconds passed over 30 wall seconds. User explained the sleep; no timing/control
+change was made based on that anomaly. The subsequent awake run completed.
+
+The node now logs predicted/matched/raw sensor poses, recovery selection and
+search radius so future failures have the actual candidate/prior evidence.
+Final automated checks: **272 functional tests passed**, one warning, 43.70 s;
+changed-file flake8 passed. The recovery code was installed for the live test;
+the additional diagnostic fields were checked afterward with the ROS localization
+regression (24 focused checks passed) and are included in the final build.
+Next step: fresh combined mapping-to-racing validation, then restore bounded
+lap-based pace escalation; retain current path and speed profile until those pass.
+
+### Latest completed trial: incremental acquisition validated (2026-10-27)
+
+Run: `diagnostics/combined_capturesteps_20261027T162255Z`.
+269 functional tests passed (one warning, 37.55 s); changed-file flake8 and colcon
+build passed. The coordinator regression uses the actual tracker pace callback.
+Unity automatically reconnected; no additional user prompt/reset was required.
+Mapping -> planning -> localization -> acquisition at 0.5, 1.0, 1.5, 2.0 m/s ->
+racing all ran automatically. Initial low-speed acquisition took about 8 seconds;
+the subsequent alignment intervals passed at every step. The prior pace-jump
+failure is fixed and live validated. This does not validate multi-lap racing.
+
+Racing stopped around 10.437 m progress: the matched pose went stale following
+rejected map innovations. Last persistent rejection was approximately
+[-0.257 m, +0.054 m, -0.202 rad], residual 0.040 m, overlap 0.729.
+Zero collisions recorded throughout. Explicitly disarmed, supervisor cleaned up,
+then a passive bridge captured `failure_scan.npz`; that bridge was also stopped.
+No driving processes remain. User readiness is consumed by this trial.
+
+Evidence: `failure_alignment.png` compares the stationary scan at the TF prior and
+an approximate simulator-pose alignment (evaluation only). Different local fits
+remain possible; the picture alone does not establish a SLAM Toolbox defect.
+Exported `mapping_scans.jsonl` and `map_self_audit.json`: 203/609 saved graph scans
+audited, 199 accepted against the saved raster; accepted pose displacement median
+0.027 m, p95 0.123 m, maximum 0.318 m. Four insufficient-overlap failures. This
+rules out a completely unusable map but does not establish consistent corner
+geometry or identify the live failure's cause.
+
+Handoff inefficiency: loop detected at 43.343 m, but the coasting gate passed only
+at 91.132 m. No clearance gate was relaxed. Follow-up: reduce the stopping horizon
+after loop completion through controlled slowdown, rather than another full lap.
+First priority remains isolating the localization failure: retain exact live
+raw sensor pose, predicted map pose, scan and rejected candidate for replay; compare
+with saved graph geometry before changing acceptance gates, calibration or pace.
+Preserve the now-validated acquisition increments and original racing envelope.
+
+**Resume checkpoint:** diagnostics/combined_capture_20261027T135058Z stopped safely,
+zero collisions. Mapping, planning, localization and 0.5 m/s acquisition passed.
+The coordinator then requested 2.0 m/s directly; the tracker correctly rejected
+that jump (rolling increases are limited to 0.5 m/s). No owned driving processes
+remained when checked after the pause. The old readiness replies are consumed.
+The coordinator now requests 1.0, 1.5, then 2.0 m/s, requiring a fresh sustained
+alignment interval at every stage. Regression delegates parameter requests to the
+real tracker pace callback. Current checks and live repeat are pending.
+Conversion remains an explicit 0.059 comparison, not an adopted default.
+User preference: start the bridge before requesting Reset + Autonomous + Connect
+together, unless a separate prompt is technically necessary. No reset between
+normal mapping/racing phases. No tests/builds/fits/plots while driving.
+
+Latest run's stop: static matching remained healthy, but launch began ~0.504 m off
+the planned route. The tracker accelerated toward 2 m/s while a large right/left
+steering reversal was still rate-limited; speed reached ~1.7 m/s during capture.
+Body-clearance guard stopped it after ~1.5 m, zero collisions. This is a startup
+path-acquisition problem, not a map rejection. No bounds or margins were relaxed.
+
+New automatic phase: start tracker at min(0.5, requested initial pace) m/s, then
+wait for fresh measured error <0.10 m and heading error <0.12 rad continuously for
+0.75 physical seconds before each increase of at most 0.5 m/s until the requested
+initial pace is reached. Existing speed
+ramps handle acceleration. Duplicate ticks/heartbeat-only reports cannot earn
+alignment; stale inputs, localization recovery and faults reset the interval.
+A 30 s failure stops the workflow. Normal racing lap/pace counting begins only
+after acquisition. Status adds heading_error_rad. This works on curved routes as
+well as straights; it does not require a named corner or fixed handoff distance.
+Unit tests cover sustained alignment, duplicate/heartbeat/gap handling, recovery,
+and coordinator ordering. Initial live acquisition passed; incremental release
+and subsequent pace progression still require live validation.
+
+The guarded saved-map audit succeeded: final minimum body clearance 0.196566 m
+vs required 0.195031 m; peak curvature 1.56835/m vs limit 1.73504/m; length 46.228 m.
+A 0.002533 m model-error retry at iteration 8 enabled a full accepted restoration
+step. The final descent retains the original physical clearance requirement.
+**256 functional tests passed**, one warning, 43.72 s; changed-file flake8 and
+colcon build passed. This code is now installed in /tmp/mapping_ws.
+The subsequent combined_restored... run passed mapping -> planning -> localization
+-> racing with no reset between phases. It completed one full 46.382 m route lap
+in 26.3036 physical seconds at the initial 2 m/s pace (including launch), with zero
+collisions. It reached 56.778 m progress before stopping on the next pass. This is
+one geometric route lap, not a claim of a fast, complete Unity timing lap.
+
+The stop was a legitimate accumulated weak-direction recovery: 0.4319 m along a
+straight after 16.3 m of odometry-supported travel. Fresh wall fit residual 0.01294
+m / overlap 1.0, with strong normal diversity 0.2366, but the old 0.4 m tracking
+innovation eligibility bound prevented even collecting confirmations. It was still
+within the matcher's unchanged 0.5 m local search gate. No collision occurred.
+
+MapLocalizer now remembers the weak translation direction after partial geometry.
+A later FULL-geometry correction may recover up to 0.5 m along that direction,
+only with <=0.15 m transverse correction, <=0.08 rad yaw change, strong existing
+residual/overlap gates and THREE consistent distinct scans. Lateral/yaw eligibility
+does not expand. Full accepted geometry clears the weak-direction history. This
+does not identify encoder scale: the ~2.6% distance discrepancy needs held-out
+calibration/map-consistency evaluation after uninterrupted laps.
+
+**258 functional tests passed**, one warning, 39.74 s; changed-file flake8 and build
+passed. Regression reproduces a 0.43 m weak-axis offset and verifies confirmation
+recovery; matching lateral or yaw errors still reject. Captured stationary scan
+also yields a clear 2 m mapping arc, so the current repeat needed no user reset.
+Multiple clean laps and automatic pace increases are still pending.
+
+The October 27 recovery_live... run mapped/planned/armed without a disconnect but
+stopped on the first long straight: correction exceeded the unchanged 0.5 m local
+search bound after 12.47 m of weak-axis travel. Car was disarmed, zero collisions.
+Do not widen the search/innovation limits again. Investigate metric conversion.
+Three known recordings' well-conditioned, nonpartial, low-yaw wheel/LiDAR windows
+give scale medians 0.05823, 0.05832 and 0.05791 m/unit (70/53/41 samples), below
+the old 0.060904 calibration. Per-sample MAD remains 0.0042-0.0052, so these are
+noisy diagnostic estimates, not a confident new learned calibration. Unity speed
+was used only for independent evaluation, never to fit the conversion.
+
+Added an explicit `meters_per_encoder_unit` launch option. Zero preserves the
+existing file-based calibration; a positive value selects a vehicle prior and
+passes an EMPTY calibration filename to the frontend so the old file cannot also
+be restored. The old calibration file/default remains unchanged. The current
+trial selects 0.059, the previously audited nominal Unity wheel-radius prior
+(radian encoder model), with online refinement disabled. This is vehicle geometry,
+not a track-specific fit or automatic learned-parameter claim. Steering, grip,
+speed profile, path rules and all localization/clearance gates remain unchanged.
+
+**262 functional tests passed**, one warning, 46.21 s; changed-file lint and build
+passed. New tests prove conversion-mode selection and reject nonfinite/out-of-range
+values before child startup. Current trial reports conversion 0.059 in live health.
+User requested a generated-path image; showed recovery_live.../minimum_curvature/
+minimum_curvature.png with planned route/centerline/footprints clearly distinguished
+from actual driven trajectory. The image reflects that completed map, not the
+current still-being-built map.
+
+Radius-prior comparison: mapped/planned/armed, then stopped on the same local-
+search bound. It is NOT adopted as a new default. Independent evaluation showed
+the filtered odometry within about 0.2 m on that straight, while matching wanted
+more than 0.5 m; conversion alone did not resolve it. A passive bridge (no driver)
+captured stationary_scan.npz after user Connect and was then stopped cleanly.
+Offline fit: predicted sensor [18.9428,0.2661,0.6130], best fit
+[18.3535,0.3013,0.6042], a 0.589 m correction, residual 0.00958 m / overlap 1.0.
+Initial-alignment Unity evaluation sensor was [18.6440,0.2424,6.8882], so both the
+continuous prior and saved-map metric contribute. Do not claim large raw drift
+or identify a new encoder conversion from this comparison.
+
+The local optimizer previously aborted as soon as an unconstrained Gauss-Newton
+step left the 0.5 m / 0.25 rad window, before checking a feasible boundary pose.
+It now solves the coupled quadratic WITHIN that unchanged translation ball/yaw
+box. A scalar multiplier enforces the ball; yaw is free or active at its bound.
+The full step remains subject to actual inlier residual/overlap/geometry checks.
+Only weak-axis recovery with >=95% overlap and normal diversity >=0.1 can use the
+configured 5 cm residual gate at an active bound (ordinary large-correction quality
+buffer stays stricter). THREE distinct consistent fits are still mandatory. A
+following small update can remove remaining bias. No search/pose bound or body
+clearance was expanded. Captured bounded fit: 0.5000 m, inlier RMS 0.04672 m,
+overlap 0.97784, 0.0137 s; next fit residual 0.01488 m. Status adds at_search_bound.
+
+Confirmation now compares transforms at the current vehicle pose rather than at
+the arbitrary odometry origin. This prevents milliradian yaw variation from
+appearing as decimetres of translation with a far-away origin. All consistency
+thresholds remain unchanged. Regression repeats the same data with a [100,-50]
+odometry-origin shift. New constrained-step tests compare against independent
+SLSQP and verify a 0.57 m offset resolves through confirmed <=0.5 m updates.
+**265 functional tests passed**, one warning, 40.38 s; changed-file lint and build
+passed. An earlier full check caught a numpy.bool_ status serialization bug; it
+was fixed before build/live use. Current live repeat tests these matcher changes.
+
+October 27 resume: the previous combined_weakrecovery... attempt saved/planned
+successfully, but Unity disconnected during planning (bridge log wall time
+1793064290.8766). New localization stayed at stamp_s=0, waiting for scans/clock,
+and the 30 s stationary handoff validation timed out. It never armed. This is a
+transport interruption, not new evidence against the recovery algorithm. All its
+children exited. The fresh run above repeats from a user-reset start, with Unity
+kept connected through stationary planning. No new tuning or code changes.
+
+### Concept: repairing the reference without relaxing the car constraints
+
+A boundary bisector locates the middle of the free corridor, but a car's front
+corners sweep sideways as its heading changes. A free center point therefore does
+not prove that the whole rectangular body has adequate clearance. With nodal
+lateral offsets alpha and body clearance d(alpha), the QP uses the local model
+`d(alpha + delta) ~= d(alpha) + J_d * delta >= d_required + guard`.
+The full spline and dense body samples then check the actual nonlinear clearance.
+If a useful proposal misses the target, the model-error guard grows by the measured
+deficit and its limiting samples are added to the next QP. The accepted path stays
+unchanged until a proposal passes the full footprint gate. The physical requirement
+`d_required` never decreases. Once feasible, ordinary curvature descent resumes.
+Repair can temporarily increase integral squared curvature: an illegal low-curvature
+reference is not a valid comparator/fallback. Final export still requires
+`abs(kappa) <= tan(max_steering)/wheelbase`, a continuous seam and no self-crossing.
+
+### Concept: recovery when distinct geometry returns
+
+After parallel walls leave translation along a unit direction u uncertain, a new
+full-geometry fit can resolve that distance. Decompose its innovation as
+`delta_p = a*u + b`, where b is perpendicular to u. The extra recovery permission
+requires `abs(a)<=0.5 m`, `norm(b)<=0.15 m`, `abs(delta_yaw)<=0.08 rad`, existing
+strong residual/overlap gates, and three mutually consistent distinct scans.
+It therefore permits accumulated corridor-distance correction without granting a
+larger sideways or heading jump. Bad/duplicate scans cannot earn confirmation.
+The direction and distance history reset after a full accepted correction. This
+is an estimator recovery mechanism, not a learned vehicle-parameter update.
+
+The preparation/test details immediately below describe earlier states of this
+same resumed iteration; the current live run and completed checks above supersede
+their pending status.
+
+User resumed after reboot. Docker Desktop and roboracer-feature1-live were started.
+The narrow Windows localhost:4567 TCP check now succeeds; WinError 10055 did not
+recur. No broader host inventory/search was performed. Unity reset/Autonomous is
+ready (user reply consumed only as preparation; bridge/drive have not started).
+
+Planner now attempts footprint repair instead of immediately rejecting a reference
+whose body is a few centimetres short of clearance. Every ACCEPTED iterate still
+passes full dense footprint validation. Repair may increase curvature objective;
+an unsafe reference is never a fallback. Failed nonlinear predictions trigger
+bounded retries from the unchanged seed with extra critical footprint constraints
+and a model-error guard; this is not a change to physical clearance requirements.
+The same retry is available during private curvature restoration. Final exports
+still require footprint, steering, seam and intersection checks. Reports distinguish
+feasibility_restored from fallback_used, including repairs that worsen curvature.
+
+New targeted suite: **21 planner tests passed**, including a safe repair requiring
+increased curvature and rejection when the solver cannot repair an unsafe seed.
+Full suite/lint running in terminal 18633. Current saved-map audit is terminal
+61911, outputs under the previous combined_observable.../restoration_guard_*.
+The first unguarded audit repaired the 3 cm footprint deficit but stalled at peak
+curvature 1.762/m vs allowed 1.735/m. Guarded audit is pending. No new live driving
+has occurred, and staged package build has not yet been refreshed for this change.
+
+Next: inspect guarded saved-map result, complete full checks/build, then start the
+combined workflow from the reset Unity start and ask Connect when it is listening.
+
+## Previous pause checkpoint (historical)
+
+User chose to restart Windows and resume later. Stop work until an explicit resume.
+Passive bridge PID 2829 was sent SIGINT; no driving controller was running. Before
+that, all children of combined_observable_20261027T004853Z exited after planning
+failed. User reset Unity afterward, so do NOT reuse the old stopped pose as the
+current car pose. Docker/container runtime must be reverified after reboot.
+
+Narrow network check only (user explicitly requested no broader computer search):
+- Windows Python socket.create_connection(('127.0.0.1',4567),timeout=2) raised
+  **WinError 10055**, insufficient buffer space / queue full.
+- Identical container-local TCP connection succeeded with passive bridge listening.
+- This confirms a host socket-resource failure in addition to the earlier bridge
+  shutdown after planning rejection. No network settings changed, no unrelated
+  processes closed, no host files searched. The aggregate Windows socket query
+  stalled and was cancelled without output. Do not repeat a broad inventory.
+- No evidence establishes the exact resource owner/cause; do not claim a specific
+  app or exact port-count exhaustion. User will restart Windows instead of deeper
+  inspection. After resume, verify only the bridge/port connection first.
+
+Latest code: **254 functional tests passed**, one warning, 39.80 s; changed-file
+lint and colcon build passed. Normal-diversity localization fix is installed in
+/tmp/mapping_ws but NOT yet live-racing validated. Actual saved-scan replay and
+ideal-ray regression results are detailed below. Do not advertise a full racing
+lap or automatic pace increase: neither is validated on this track yet.
+
+Latest live run: diagnostics/combined_observable_20261027T004853Z, pointer
+/tmp/combined_run_dir. It mapped 44.975 m to closure, coasted at 45.417 m, saved map
+mapping/track_1793062216585850798, then rejected the reference footprint before QP.
+Stopped mapped pose was [-1.212697617, 0.121749637, 0.350482536], counterclockwise;
+THIS IS HISTORICAL because the user reset Unity later. No collisions recorded.
+
+Offline smoothing sweep on that same unchanged map: smoothing .015/.025/.035/
+.05/.075/.1 produced minimum reference body clearances .18190/.17641/.16587/
+.15377/.14468/.17584 m, all below required .19503 m. This is a modest positive-
+clearance deficit, not the old zero-gradient unknown-cell problem. No route was
+exported or driven, and no clearance, safety or localization margin was reduced.
+
+Exact next implementation step after resume: let the planner attempt a GENERIC
+private footprint-feasibility restoration instead of immediately rejecting every
+unsafe reference. A first accepted proposal must pass the complete dense footprint
+gate; steering restoration can follow. Do not export an unsafe fallback or simply
+loosen margins. Consider allowing an objective increase when restoring footprint
+feasibility and retain explicit report labels. This change has NOT been made.
+The current minimum_curvature.py still raises on unsafe reference before its QP.
+After implementation/checks, run a fresh combined attempt from the reset Unity
+start; no reset should be required between normal mapping and racing phases.
+
+Everything below is historical evidence; this PAUSED checkpoint overrides active
+run instructions and old pending Connect prompts.
+
+## Previous resumed checkpoint and implementation evidence
+
+User resumed on October 26. Docker had stopped during the pause; it was restarted.
+Current run: `diagnostics/combined_observable_20261027T004853Z` (UTC directory name),
+pointer `/tmp/combined_run_dir`, supervisor PID 2676, terminal session 91847. Starts
+from the previous stopped position without another Unity reset. Waiting for Connect.
+The captured stationary scan yields a checked 1.95 m mapping turn arc, so a physical
+reset is not currently required. Driving remains disabled until stationary gates pass.
+No tests, fits, builds or plotting while driving. Racing is not yet live validated.
+
+Implemented and checked since resuming:
+- The 5 cm/observed-once saved-data replay now produces a fully validated route.
+  Curvature objective 12.6721 -> 7.2821 (42.53% reduction), peak curvature
+  1.5188/m, body clearance 0.19615 m vs required 0.19503 m. No margin reduction.
+  Evidence: old combined_loopguard.../seed_audit/scaled_1793058829624295488.
+- Root cause of the optimizer stall was numerical termination, not demonstrated
+  geometric infeasibility: its first QP had primal residual 1.53e-7 but exhausted
+  20,000 iterations on dual residual 1.99e-4 in the original objective units.
+  Dividing H and g by max(1, max(diag(H))) leaves the QP minimizer unchanged and
+  makes termination less dependent on node spacing. Approximate solved proposals
+  are allowed only through finite-value, offset-bound and dense nonlinear checks.
+- Private curvature restoration preserves the complete footprint gate while
+  progressively reducing excessive curvature. Only a final steering-valid curve
+  can be exported; no intermediate curve is a driving fallback.
+- Runtime raster is now 5 cm with min_pass_through=0, supported by the replay.
+  Karto tests pass_count > threshold, so this requires at least one actual ray;
+  unobserved cells remain unknown/blocked. At 10 m, 0.25-degree rays are 4.36 cm
+  apart, so 2.5 cm cells with three-pass evidence can leave sampling holes.
+- Combined workflow uses racing_combined.yaml, which preserves the grip preset
+  except steering authority: 0.52 rad physical maximum, instead of the old 0.35
+  cap. The new route needs about 0.47 rad; the old cap cannot follow it. The old
+  standalone preset itself is unchanged.
+- Speed planning now optionally bounds steering slew before the unchanged periodic
+  grip/acceleration/braking passes. With delta=atan(L*kappa),
+  d(delta)/dt = v*d(delta)/ds. Each segment caps both endpoint speeds by
+  steering_rate*ds/abs(delta_next-delta). The backward pass slows before a rapid
+  steering change; it cannot introduce an abrupt velocity jump or an added stop.
+  Runtime and offline time planner use the same configured rate/wheelbase.
+  Default numerical SpeedLimits without a rate preserve their old behavior.
+- Time-planned replay passes footprint, angle and rate checks: predicted 15.119 s
+  vs 15.213 s baseline at maximum pace 5.5, peak planned slew 0.9891 rad/s.
+  These are model estimates for this longer new track, not measured Unity laps.
+  Evidence: old combined_loopguard.../seed_audit/timed_slew.
+- **239 functional tests passed**, one warning, 45.00 s. Changed-file flake8 and
+  Devkit colcon build passed. Tests include private restoration, approximate-QP
+  rejection/validation, periodic slew bounds, braking continuity and constant
+  curvature without added slew slowing.
+
+The first resumed live run, combined_feasible_20261027T000105Z, mapped 43.848 m
+without collisions and passed BOTH offline planners on its fresh map. It failed
+to arm because the return gate stopped during the hairpin exit: parked yaw -0.366
+rad, full-body conservative clearance 0.017 m (saved SLAM) / 0.012 m (static match),
+below the unchanged 0.080 m hard tracking margin. Static matching residual was
+0.021 m, overlap 1.0; it agreed with SLAM within about 4.4 cm. The nearest blocked
+cells were occupied wall, not unknown cells. No localization jump or margin change
+explains this failure. See that run's handoff_clearance.png.
+
+The new coasting gate latches lap completion, then keeps the mapper driving until
+the predicted zero-throttle footprint is clear for 0.3 s. Prediction uses the
+existing mapping prior d=v*latency+v^2/(2*deceleration), current bicycle curvature,
+the controller's three-second steering-hold expiry, and the same full planning
+footprint/margin. Live /map is cached; unobserved cells remain blocked. No corner
+IDs, fixed waiting distance, GT, reset or second driver are used. The post-stop
+tracking gate still independently verifies clearance. The deceleration is a prior,
+so a successful prediction is not claimed as measured braking identification.
+
+After this change: **244 functional tests passed**, one warning, 36.37 s; changed
+file lint and colcon build passed. New tests cover future collision despite a safe
+current pose, angled footprint near a wall, unknown cells, rigid frame transforms,
+left/right curves, and retaining lap completion while seeking a clear stop.
+
+Live coasting-gate run combined_coastgate_20261027T001041Z verified lap detection
+at 43.890 m, continued to 49.079 m, then stopped nearly straight at map pose
+[4.75049, -0.15407, 0.01236]. Both planners, static localization and /nmpc/enable
+passed automatically, and phase `racing` was reached with NO reset between phases.
+Zero collisions. Driving then stopped in the long parallel-wall straight because
+the map matcher required full-rank geometry. The driver was explicitly disarmed.
+A second manual interrupt interrupted cleanup; only that run's remaining owned
+processes were terminated. One subsequent launch correctly refused duplicate nodes
+(combined_partialmap_20261027T001732Z); it never spawned a second bridge.
+
+Static scan-to-map matching now supports explicit partial observability with a
+valid synchronized odometry prior. For H=J^T W J=V diag(lambda) V^T, solve only
+the two observable eigenmodes; the null corridor direction stays at the odometry
+prediction. Default matcher calls still reject degeneracy, rank below two remains
+invalid, and residual/overlap/local-search/innovation gates are unchanged. No map
+or controller margins changed. Partial fits publish their label and covariance:
+weak-mode variance starts at 0.05^2 and adds (0.01*distance_since_full_match)^2,
+a provisional 1% odometry-distance uncertainty prior, not learned identification.
+Nonparallel geometry restores the full map correction and resets that distance.
+The node already requires valid fresh frontend odometry before attempting updates.
+
+After partial matching: **248 functional tests passed**, one warning, 37.19 s;
+changed-file lint and Devkit build passed. Regressions verify unobservable distance
+is preserved, lateral/yaw drift is corrected, nonparallel geometry recovers the
+distance, rotated corridors behave equivalently, and empty/lost/rank-one scans
+remain invalid. Live validation is pending in the current run above.
+
+Partial-map trial combined_partialmap_20261027T001839Z again completed mapping,
+coasting, both planners and racing arming without a Unity reset. It passed the
+previous degenerate-corridor failure and tracked about 40 m, zero collisions,
+then stopped because a sparse outlier minority vetoed map quality. The stationary
+scan captured in rejected_match.npz has 95.5% of returns within 2.5 cm, but 99th
+percentile normal error 0.326 m / maximum 0.444 m; raw RMS 0.05468 m exceeded the
+unchanged 0.050 m gate. Huber-weighted RMS was only 0.01916 m. The fit already
+downweighted those returns, but final unweighted validation included them fully.
+
+Map fitting now performs Huber alignment then inlier polishing (normal residual
+<= 2*maximum_residual = 0.10 m plus the existing proximity gate). The unchanged
+5 cm RMS test and 60% overlap test apply to those inliers, with >=35 required.
+Raw RMS remains logged; overlap counts inliers over ALL finite input returns.
+Observability/covariance come from the polished system, and a newly revealed null
+mode is restored to the synchronized odometry seed instead of retaining outlier-
+induced drift. This changes outlier handling, not map/controller margins.
+Captured scan replay now validates at 0.01254 m inlier RMS / 0.95291 overlap, with
+raw RMS still 0.05473 m. Broad wall-spacing mismatch remains rejected by RMS;
+an outlier majority fails overlap. **251 functional tests passed**, one warning,
+36.75 s; changed-file lint and Devkit build passed. Latest live validation pending.
+
+The combined_inliers... live attempt mapped/stopped/saved without collisions but
+was rejected by the old global 98% free-component heuristic: the closed circuit
+held 97.933% of free cells, with a detached 1.035 m^2 patch beyond the end wall plus
+small exterior fragments. Seed component was the same largest closed circuit.
+The cutoff was NOT lowered. With a known observed-free start, corridor extraction
+now selects that connected component explicitly, never joining exterior cells.
+Unseeded calls retain the original ambiguity rejection. Border, single-infield,
+free-reference, full-body, seam, self-intersection and steering gates remain.
+Seeded replay on that unchanged map passes dense validation: length 46.947 m,
+minimum clearance 0.19606 m, peak curvature 1.5213/m. Map hash is unchanged.
+Evidence: that run's map_components.png and seeded_plan/.
+
+**253 functional tests passed**, one warning, 37.99 s; changed-file lint and build
+passed. Added regressions show seeded selection tolerates detached exterior
+observations without mutating free cells, while a broken loop, an unknown start
+or an exterior component without an infield still fails.
+
+The seeded trial again passed all handoff phases and armed racing. It stopped
+after ~24 m, zero collisions, with insufficient map overlap. Capture rejected_scan.npz
+showed genuine gross mismatch, not another threshold-edge case. Independent Unity
+evaluation (one initial SE(2) alignment; uncorrected sensor/root lever arm) showed
+mapping pose error <=0.256 m but racing accumulated ~5 m forward error in a straight.
+Heading stayed close. This localizer failure is NOT evidence of a broadly bad SLAM
+map. See tracking_audit.png. Small per-packet corrections along a raster wall kept
+pulling the estimated car backward, despite algebraic Hessian condition ~300-400.
+
+Root-cause regression: raycast an ideal infinite parallel corridor against a 5 cm
+raster. Algebraic-rank-only matching loses **2.4876 m over a 2.95 m motion**, even
+though the scan is physically unchanged along that direction. Raster stair steps
+produce fake normal-direction diversity. Matcher now computes
+eta = lambda_min(sum(w*n*n^T)) / trace(sum(w*n*n^T)); eta<0.02 marks weak translation
+even when the full position/yaw Hessian has formal rank. This is a direction/units-
+independent geometry criterion (~8 degree RMS normal spread), not a track coordinate
+or a steering tune. Solve strong translation + yaw, carry the weak direction from
+odometry, and preserve covariance/quality gates. The same ideal-ray test now has
+2.6e-5 m position error; both slope signs and a 0.7 rad rotated corridor pass.
+
+New scripts/export_karto_scans.cpp exports actual saved LiDAR and odometry for
+offline audits, with stride 3 matching the ROS frontend. No publishing or GT input.
+On 472 saved scans, algebraic-rank-only replay accepts 345/472 and has 8.743 m p95
+position difference from stored corrected graph poses; the direction-diversity
+version accepts 470/472 (84 partial), p95 0.428 m, max 0.574 m. Stored graph poses
+are an audit reference, not independent ground truth or live control inputs.
+Evidence: recorded_scans_stride3.jsonl, normal_diversity.csv,
+matcher_replay_comparison.json in the seeded run. This is not a fresh live lap result.
+
+**254 functional tests passed**, one warning, 39.80 s; changed-file lint and build
+passed. No speed profile or steering feedback changes accompany this localizer fix.
+Latest live validation is pending in the current run above. Coasting gate can take
+half an extra lap to find a clear constant-steering stop; reduce that delay later
+using measured coast dynamics or a controlled slowdown, after tracking is verified.
+
+Next: observe this fresh mapping/save/planning/localization/racing handoff. Retain
+all final topology, footprint, steering and localization gates. If it fails, record
+the exact phase and analyze while stopped. Do not claim end-to-end completion yet.
+
+## Previous pause checkpoint (superseded by the resumed checkpoint above)
+
+**User explicitly paused. Do not start a bridge, move the car, run further
+experiments or change tuning until the user says continue.** All live children from
+combined_loopguard_20261026T220813Z exited after the planner rejected its reference.
+Car is stopped/disarmed; no active driving stack is expected. Verify processes on
+resume. Runtime pointer remains `/tmp/combined_run_dir` (same directory). No further
+physical reset has been requested after that completed attempt.
+
+Latest progress and exact unresolved state:
+- Mapping controller passed the ~150-degree hairpin, multiple Unity lap crossings,
+  zero recorded collisions. Full view + 13 swept bicycle arcs are in mapping_gap.py;
+  legacy gap_controller.py tuning was preserved.
+- Automatic mapping -> coasting -> save graph/direct occupancy -> planning was
+  demonstrated without user commands/reset. Racing has NEVER started on this track.
+  Fresh save prefix: mapping/track_1793052549907286265. Plan initialization pose:
+  [-0.5345700784, -0.2036720148, -0.3429725778], direction counterclockwise.
+- Latest full functional suite before the newest planner change: **234 passed**;
+  lint/build passed then. `minimum_curvature.py` now has a private curvature-
+  restoration phase to permit intermediate steering-infeasible but footprint-safe
+  steps, with a strict final steering gate. Synthetic regression was added to
+  test_track_planning.py. Its targeted suite result was read at pause (exec 84112);
+  inspect the test output before claiming the new change validated. Package build
+  has NOT been refreshed for this newest planner change; full suite is pending.
+- Offline raster experiments: scripts/replay_karto_dataset.cpp can render stored
+  graph poses, raw odometry or local matching (loop closing disabled), optional
+  travel cutoff, minimum pass count and map resolution. These are diagnostics, not
+  the runtime pipeline. Existing compiled tool /tmp/replay_karto uses the latest
+  switches; source is retained. Native helper can require includes from all direct
+  /opt/ros/humble/include subdirectories, Eigen, and linking kartoSlamToolbox,
+  boost_serialization, boost_filesystem, rclcpp and rcutils under patched overlay.
+- Actual driven footprint samples intersected **zero occupied-wall cells**; ~0.1%
+  touched unknown cells, causing ~11% of poses to have zero conservative clearance.
+  No evidence supported a root-to-rear-axle frame mismatch. Serialized compete build
+  rear axle z=-0.16, LiDAR z=+0.1133 relative to root, so configured LiDAR-to-rear
+  distance 0.2733 is consistent. Wheelbase is 0.33, radius 0.059. No geometry or
+  encoder conversion was changed based on this audit.
+- Re-rendering recorded scans with min_pass_through=0 (at least one ray observation)
+  preserves unobserved cells as unknown; 2.5 cm reference still failed. A 5 cm raster
+  is physically motivated by 10 m * 0.25 degree ~4.36 cm beam spacing. In the
+  5 cm/min-pass-0 replay, reference footprint passed but optimization could not
+  produce a final steering-feasible path, including with the new restoration phase.
+  These raster changes are NOT applied to runtime config: resolution remains .025,
+  min_pass_through remains 2. Diagnostic maps under seed_audit/observed_once.yaml,
+  observed_50mm.yaml; planner failure JSONs under *_plan/restoration_plan. Do not
+  confuse these with a validated production map/route.
+- A signed-field/center-projection restoration prototype was tried offline and
+  failed; reference_repair.py was deleted completely. It is NOT part of the code.
+  Component-seed topology relaxation was also fully reverted. Strict topology,
+  footprint and final steering gates remain in production.
+- Next useful offline step: inspect the optimizer termination/history (QP infeasible
+  vs no validated descent) on the 5 cm replay, and determine whether a footprint-safe
+  seed exists under current physical/margin constraints. Do not auto-arm or present
+  a diagnostic seed as a valid racing route. No safety/localization margins have
+  been reduced, and no steering-cap increase has been made. Avoid arbitrary tuning.
+
+This historical pause ended when the user said continue; see the latest checkpoint.
+
+
+**Current live session:** diagnostics/combined_loopguard_20261026T220813Z,
+`/tmp/combined_run_dir`, supervisor PID 20668, exec session 39496. User reset and
+selected Autonomous (reply consumed by this run). Stationary gates passed and
+mapping began. **234 functional tests passed**, changed-file lint and package build
+passed. No tests/builds/plots while enabled. The first sharp hairpin was already
+verified in earlier runs, with multiple Unity lap crossings and zero collisions.
+The complete mapping->planning->racing handoff is still NOT simulator validated.
+
+Since the previous checkpoint:
+- Native Karto edge patch verified independently (0/122 -> 122/122 occupied wall
+  cells) and live stationary agreement 1.0. Source overlay installed in
+  /tmp/slam_edge_ws; use scripts/run_map_and_race.sh to select it.
+- Direct cached-grid PGM/YAML save replaces the failed external Nav2 saver helper.
+  Round-trip unknown/occupied/free, rotation and overwrite tests pass. Live direct
+  export succeeded in combined_handoff_20261026T213939Z.
+- Completion now uses sensor odometry rather than map-corrected pose. Map graph
+  corrections cannot fabricate travel or abort the session. First 2 m of settled
+  route poses provide return anchors for an initially angled car. Recorded odometry
+  replay recognizes first closure at 44.59 m; old map-pose completion missed it and
+  let extra laps accumulate.
+- Independent Unity evaluation showed local odometry error ~0.408 m after one full
+  lap, yaw error -0.0175 rad; no >0.2 rad yaw error in the recording. The much larger
+  map divergence is in SLAM's global corrections. Offline saved-data replay of 696
+  scans with local matching and loop closure disabled stays within 0.553 m of odometry;
+  toggling scan barycenter produced identical results, so that parameter was NOT
+  changed. The live loop-closure map was badly distorted and rejected by geometry.
+- SLAM association guards now search within 0.75 m, coarse max variance 0.5,
+  coarse/fine responses 0.7/0.8. These retain loop closure and need live validation;
+  they prevent treating neighboring parallel track legs as unqualified revisits.
+- Offline replay helper scripts/replay_karto_dataset.cpp reproduces local/odometry/
+  barycenter maps from .data, optionally truncating by traveled distance. Diagnostic
+  outputs are under old combined_handoff.../replay, not production maps. Multi-lap
+  local maps show ~8-9% detached free fragments; the first-lap crop has 99.94% of free
+  space in one component. Seed-based component exclusion was explored then fully
+  reverted: strict existing topology gates remain unchanged.
+- Old first-lap replay still failed the existing corridor reference footprint/steering
+  gate (peak kappa ~3.50/m, min body clearance 0). No unsafe route was exported. If
+  the fresh map passes topology but planner fails similarly, investigate a generic
+  feasibility-restoration seed in minimum_curvature before racing. Do not reduce
+  footprint margins, pretend the old diagnostic map is valid, or auto-arm a bad path.
+
+
+
+**Current live run:** diagnostics/combined_hairpin_20261026T212955Z,
+`/tmp/combined_run_dir`, supervisor PID 19355 (exec session 70018). User reset and
+reconnected Unity. Patched SLAM passed full stationary health before mapping began.
+At ~26.4 m mapped travel, Unity heading changed approximately 145 degrees through
+the first hairpin, zero collisions, map agreement 1.0, driver still healthy/driving.
+This verifies the first hairpin, NOT a complete map/racing handoff. Continue observing
+without running builds/tests/plots while enabled. Full functional suite **231 passed**,
+changed-file lint and package build passed before this run.
+
+
+
+**User resumed.** New combined attempt has not started yet. User challenged the
+SLAM diagnosis, so the maximum-edge hypothesis was tested independently before
+retaining a dependency patch. Native `scripts/test_karto_raster_edges.cpp` uses
+perfect synthetic scans of two parallel walls, directly through Karto 2.6.10, with
+no controller, odometry, TF or simulator. Original installed header: width 405,
+height 56, positive-wall occupied cells **0**, negative-wall **122** (test fails).
+Only adding one cell to each `ComputeDimensions` extent: width 406, height 57,
+positive **122**, negative **122** (same test passes). This proves the SDK raster
+edge defect; the live map-health fix remains to be validated separately.
+
+The algorithm rounds both size/resolution and world-to-grid indices. At the maximum
+wall, index=round(size/resolution)=allocated dimension, outside the valid 0..N-1
+range. The corrected inclusive extent is round(size/resolution)+1. It adds storage,
+not an invented obstacle or relaxed scan-quality gate. Original min_pass_through=2
+and occupancy_threshold=0.1 remain unchanged.
+
+Reproducible source-only patch: `scripts/patch_karto_bounds.py`. It validates exact
+source expressions and refuses an unexpected header. Isolated source workspace
+`/tmp/slam_edge_ws`, upstream tag 2.6.10, archive SHA256
+1a69a6db1473e4c2cabe34e3fd38186fcde3f5bacf00e5e9fcfa0b6b43263303.
+Header SHA before 277fd3ddbb4c655408660e7bab8ff39f49875af709bd7a83ff3d029190d44052,
+after 3a91277a6fb16bd5796f41d484c2d405384f9bcfef6956f90511fa7c4391512c.
+The system ROS package is unchanged. Source rebuild is in progress (exec session
+89972). Source the resulting overlay before the Devkit runtime and verify package
+prefix/library paths. This colcon version does not accept --allow-overriding; omit
+that option. Docker cannot reach GitHub after Wi-Fi changes, but host PowerShell
+successfully fetched the versioned tarball from codeload.github.com and docker cp
+transferred it. No insecure networking workaround was used.
+
+User reset Unity to the new start and selected Autonomous during this build. Announce
+bridge availability when the rebuilt combined stack starts. Do not run builds or
+numerical checks once driving begins. The two-phase live acceptance remains open.
+
+The first moving attempt (combined_20261026T191222Z) revealed an actual partial-
+geometry prior feedback bug: zero wheel motion was rejected in favor of stale
+predicted scan velocity, which then propagated false distance in parallel walls.
+Fixed: combined-mode motion prior explicitly prefers fresh bracketed encoders,
+including zero; dependent partial scan speed cannot reject its own wheel source.
+Regression `test_partial_geometry_cannot_keep_moving_after_wheels_stop` passes.
+The fix and related tests passed (27 tests), lint/build passed. Earlier broad suite
+passed 224 tests; full suite after this final fix is pending (expected +1 test).
+
+Latest evaluation recording now includes mapping controls, sensor states and Unity
+truth for independent evaluation, without using truth for control. During the latest
+~8-second movement, aligned travel was consistent: Unity y moved ~3.158 -> -5.773 m
+(~8.93 m), odometry x ~0 -> 9.18 m, rather than the previous fictitious 120 m. Wheel
+scale remains frozen at 0.060904365472696495; no evidence yet supports changing it.
+Remaining blocker is initial SLAM occupancy: only one of the two long parallel walls
+is marked occupied, so agreement stays ~0.5. Padding queries outside the cropped
+raster fixed a real edge-distance case, but did NOT fix this single-wall occupancy
+issue. Inspect SLAM's raster extent / boundary-cell handling and min_pass_through
+before another drive; do not silently lower racing localization quality gates.
+The latest bootstrap trial moved the car along the starting straight and stopped;
+request/reset or use a verified clear current pose as appropriate after resume.
+
+Actual simulator is now the **compete** Windows build, not the earlier practice
+build: C:/Users/alexr/Downloads/autodrive_simulator_compete_windows/autodrive_simulator/
+AutoDRIVE Simulator.exe. Computer-use skill was read and Unity was inspected through
+`@oai/sky` (no clicks performed). Node REPL has sky/apps/unityWindow/unityState bindings;
+refresh window state before any future input. Last screenshot showed Autonomous and
+Disconnected. The frame rate and simulator clock were live. Goal remains incomplete.
+
+Historical implementation and trial details follow; current pause overrides any
+older instruction below to start driving.
+
+
+The user resumed after switching Wi-Fi. The one-invocation implementation is built:
+`ros2 launch autodrive_roboracer map_and_race.launch.py`. Live session pointer is
+`/tmp/combined_run_dir` in `roboracer-feature1-live`; current root is
+`diagnostics/combined_20261026T191222Z`. It has entered mapping at ~1.5 m/s with
+~99% scan/map agreement. End-to-end handoff and pace progression remain unvalidated
+until the run finishes. Do not run tests/builds/planning externally while driving.
+
+Automated evidence: 224 functional tests passed after partial-geometry support;
+latest startup-gate changes passed four targeted transport/orchestration tests and
+changed-file lint. Package rebuilt. Initial stationary attempts never moved and
+exposed two track-independent startup assumptions:
+
+1. A long parallel-wall start is rank-deficient for LiDAR forward motion. Combined
+   mode now enables partial ICP only with calibrated, timestamp-bracketed wheel and
+   IMU inputs. It fits the two observable modes and carries the unobservable seed;
+   weak-mode covariance is inflated. Default standalone matcher still rejects full
+   degeneracy. Partial matches never update wheel conversion. A short scan queue
+   allows same-packet IMU/encoder callbacks to arrive before fitting.
+2. SLAM's first raster had only one wall above its occupancy threshold. The combined
+   mapping driver bootstraps for at most eight seconds with LiDAR/wheel/IMU checks,
+   then requires full map agreement. The actual successful bootstrap took ~2.5 s.
+   Disabling the map gate while enabled is rejected by its service. Raster query
+   padding also fixes finite wall distances just outside a tightly cropped grid;
+   it does not modify map occupancy or planning free-space semantics.
+
+The bridge/frontend/EKF remain alive through normal handoff. After sensor-based
+return position/heading and adequate travel, the car coasts to rest, mapping driver
+exits, occupancy/SLAM graph save completes, SLAM exits, geometry is planned once,
+and static localization starts at the stopped mapped pose. Odometry is not reset.
+Both drivers use `/race_driver` exclusively, with no overlapping publishers. Racing
+starts at 2 m/s and increases at most 0.5 m/s after two clean full route lengths,
+up to 5.5 m/s, then stops after 20 full racing lengths. A fault/save/planning failure
+keeps it stopped; no hidden reuse of the old track map is allowed.
+
+Algorithm notes: point-to-line normal equations use H = J^T W J. Near-zero H
+ eigenvalues identify unobservable directions. Partial fitting projects the residual
+correction onto observed eigenvectors; wheel/IMU prediction supplies the remaining
+motion, with high covariance rather than fabricated scan certainty. Return detection
+uses driven distance, departure/return radius and heading, not corner IDs or a lap
+timer. Signed traversal area selects direction on any simple closed track. Pace
+qualification measures complete unwrapped route lengths; a missing/rejected tracking
+interval prevents a pace increase without itself stopping the low-level controller.
+
+Prior-track evidence follows:
+
 
 - **Goal remains actual ~5 s Unity laps.** Validated grip-aware baseline:
   `drive_grip_v1`, 17 crossings, zero collisions, best **7.3007002 s**.
@@ -25,8 +807,12 @@ Last updated: 2026-10-26. Read this file and `SIMULATOR_RUNBOOK.md` before conti
 - Use physics-time mode and one actuator owner. No builds, fits, plots or numerical
   benchmarks while driving. Runtime pointer: `/tmp/pace_run_dir` in
   `roboracer-feature1-live`. Latest details and evidence are appended below.
-- Current automated checks/build and next live trial are in progress. Do not promote
-  the new line until a complete recorded comparison passes.
+- **Paused at user request after the stable-calibration comparison.** The new line
+  completed eight crossings, zero collisions/faults, best **7.426600 s**, rolling
+  median **7.443600 s** versus baseline median **7.788100 s** (4.42% faster).
+  All 212 functional tests, changed-file lint and package build passed. Car disabled
+  and stationary; do not restart driving until requested. A different track needs a
+  new map, corridor and planned path; the current saved geometry is track-specific.
 
 ## Working agreement and architecture
 
@@ -2192,3 +2978,102 @@ faults, best 7.7645998 s; conversion stayed fixed. The new line is now being tes
 as `drive_frozen_candidate` with the exact same archived speed YAML. No speed,
 clearance or steering-gain retune accompanied this comparison. Wait for the complete
 candidate evidence before selecting a production line.
+
+## Paused checkpoint for track swap (2026-10-26)
+
+The user asked to stop if ~7.4 s is the best with current changes. No further tuning
+or driving is authorized by that message. The ~5 s goal remains incomplete/paused.
+
+Fair fixed-calibration comparison used the identical grip-profile YAML, unchanged
+speed envelope, same controller code, map, clearance, conversion and steering gains:
+
+| Recording | Crossings | Collisions / controller faults | Best rolling lap | Rolling median |
+|---|---:|---:|---:|---:|
+| drive_frozen_baseline | 5 | 0 / 0 | 7.764600 s | 7.788100 s |
+| drive_frozen_candidate | 8 | 0 / 0 | 7.426600 s | 7.443600 s |
+
+Exclude each run's first crossing from rolling statistics because the Unity lap
+clock includes stationary time between tests. The candidate improves the median by
+4.42%; seven complete rolling lap times are 7.4516, 7.4766, 7.4396, 7.4776, 7.4436,
+7.4266 and 7.4436 s. Sensor-localized path RMS error is 0.03223 m; independent Unity
+travel RMS error is 0.05816 m after one initial-pose alignment, p95 0.13513 m. Unity
+pose remains evaluation-only. No controller faults occurred before planned disarm.
+
+Artifacts under diagnostics/pace_steering_timestamp_20261026T121507Z:
+- frozen_comparison_report.json
+- drive_frozen_candidate/actual_vs_planned.png and tracking_report.json
+- planning_lap_time_v5_rate075/path.npz and report.json
+- controller_frozen_candidate/controller_config.yaml (exact unchanged profile)
+- frozen_frontend/ (fixed conversion and reset evidence)
+
+Final runtime controller PID 15156 remains disabled; the bridge is left connected.
+Frontend PID 14858 uses fixed conversion 0.060904365472696495. Check processes rather
+than assuming these PIDs survive a restart. The shutdown disarm succeeded.
+
+**Next step, only when requested:** switch the Unity track, acquire a fresh slow map,
+validate map closure/relocalization, regenerate its corridor and racing line, and then
+start low-speed tracking validation. Do not drive the new track with this saved map,
+old path or old localization origin. Planner and controller algorithms are generalized;
+map, corridor and path artifacts necessarily describe the individual track. Tire/grip
+limits also require validation on a different track/surface; controlled-slip learning
+remains future work, separate from frozen wheel geometry calibration.
+
+## Sharp mapping hairpins (150-degree turn), 2026-10-26
+
+The patched SLAM overlay passed native 122/122 wall regression AND the live
+stationary gate. In combined_edge_20261026T212026Z, mapping began without relaxed
+bootstrap, agreement reached 1.0, and remained ~0.956 at the first sharp corner.
+The controller then stopped after ~19.8 m on `no clear path`, independently of SLAM.
+No collision was reported. User identified this corner as approximately 150 degrees.
+
+Mapping now retains normal gap following on straights and adds `mapping_gap.py`:
+use the full 270-degree view to identify sharp openings; evaluate 13 steering
+candidates over at most 2 m, at 0.05 m spacing. For each candidate, use bicycle
+curvature kappa = tan(delta)/L and pose x=sin(kappa*s)/kappa,
+y=(1-cos(kappa*s))/kappa, yaw=kappa*s. Check a swept rectangle (front 0.40 m,
+rear 0.12 m, half-width 0.14 m) against measured hits in the LiDAR frame, including
+the 0.2733 m mounting offset. Leading-footprint probes must remain visible and
+not pass through blocked/invalid rays. +inf stays visible open space. Candidate
+score favors free travel, opening alignment and continuity; no track coordinates
+or corner IDs enter it. Preserve stop when no footprint-safe arc has >0.55 m room.
+Rear blind space remains a limitation; this low-speed local preview does not certify
+unobserved moving obstacles or turn-in-place feasibility.
+
+The steering limit is unchanged at 0.52 rad: R_min = 0.33/tan(0.52) ~0.576 m.
+A 150-degree route direction change is accumulated yaw, not a 150-degree steering
+command. Even at maximum steering it needs ~1.51 m of arc travel plus footprint
+room, so turning must begin early. Measured-speed PI now receives clearance ALONG
+the checked curve when turning, rather than a straight ray into the outside wall.
+Its existing lateral limit naturally gives sqrt(0.5/R_inverse) ~0.54 m/s at full
+steering. There is no throttle-floor override or permission to drive through a wall.
+
+Tests cover mirrored 120/150-degree synthetic corridors, open straights, solid
+obstacles and NaN input. The recorded stopped hairpin correctly remains infeasible
+rather than falsely promising recovery. Numerical preview on its pooled scan took
+~16 ms in the isolated stopped check; it is only used for mapping, not racing MPC.
+The original gap module and its 20 retained baseline tests are unchanged. First 27
+mapping/gap transport tests passed; full suite/build in progress (session 94199).
+User reset Unity to start and selected Autonomous for the next combined trial.
+
+### Latest automatic transition evidence (combined_loopguard_20261026T220813Z)
+
+The revised raw-odometry return detector succeeded: mapping -> coasting at
+43.9447168 m -> saved graph + direct occupancy -> planning, with no reset or user
+command between stages. Saved prefix:
+mapping/track_1793052549907286265. Planning initial stopped map pose:
+[-0.5345700784, -0.2036720148, -0.3429725778], clockwise=false.
+Planner then stopped safely with `smoothed reference left free space`. Thus automatic
+mapping/save handoff is verified, but racing remains unvalidated. All children exited;
+no car driving or bridge is active at this checkpoint. No new physical reset has
+been requested since the user reset for this run; that reply was consumed.
+
+Strict topology guards were preserved. A proposed start-seeded component selection
+was experimentally added then fully removed from production source. Old replay
+maps are diagnostics only. The current saved map passed single-component/infield
+topology, but the boundary-bisector reference is unsafe at sharp bends. Tests remain
+234 passed before this run. Current offline investigation: use SLAM's corrected
+chronological graph poses as an alternative reference seed, while preserving the
+same dense full-footprint/steering gates. `replay_karto_dataset.cpp` now has `stored`
+mode to export actual saved graph poses without rematching; it is a diagnostic
+helper, not invoked by normal control. Native compile/seed audit exec session 66272.
+Do not export or drive any invalid seed, reduce margins, or claim racing passed.

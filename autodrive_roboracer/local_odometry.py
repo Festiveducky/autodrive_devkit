@@ -81,9 +81,13 @@ class MatchResult:
     motion: np.ndarray = field(default_factory=lambda: np.zeros(3))
     covariance: np.ndarray = field(default_factory=lambda: np.eye(3) * 1e6)
     residual_m: float = 0.0
+    raw_residual_m: float = 0.0
     overlap: float = 0.0
     condition: float = 1e12
     correspondences: int = 0
+    partial_geometry: bool = False
+    normal_diversity: float = 1.0
+    at_search_bound: bool = False
 
 
 class PointToLineMatcher:
@@ -102,7 +106,7 @@ class PointToLineMatcher:
         self.min_overlap = min_overlap
         self.max_condition = max_condition
 
-    def match(self, previous, current, initial=None):
+    def match(self, previous, current, initial=None, allow_partial=False):
         """Fit T_previous_current; parallel walls alone do not constrain forward motion."""
         previous, current = np.asarray(previous), np.asarray(current)
         result = MatchResult()
@@ -143,13 +147,22 @@ class PointToLineMatcher:
                                         + n[:, 1] * rotated[good, 0]))
             weights = np.minimum(1.0, 0.025 / np.maximum(np.abs(residual), 1e-9))
             hessian = jacobian.T @ (weights[:, None] * jacobian)
-            eigenvalues = np.linalg.eigvalsh(hessian)
+            eigenvalues, eigenvectors = np.linalg.eigh(hessian)
             condition = eigenvalues[-1] / max(eigenvalues[0], 1e-12)
             if eigenvalues[0] < 1e-7 or condition > self.max_condition:
-                result.reason = 'degenerate scan geometry'
-                result.condition = float(condition)
-                return result
-            step = np.linalg.solve(hessian, -jacobian.T @ (weights * residual))
+                observable = eigenvalues > max(1e-7, eigenvalues[-1]/self.max_condition)
+                if not allow_partial or initial is None or observable.sum() < 2:
+                    result.reason = 'degenerate scan geometry'
+                    result.condition = float(condition)
+                    return result
+                # The wheel/gyro seed carries the unobservable corridor direction.
+                # Fit only observed modes; never claim LiDAR measured forward travel.
+                basis = eigenvectors[:, observable]
+                step = -basis @ ((basis.T @ jacobian.T @ (weights*residual))
+                                 / eigenvalues[observable])
+                result.partial_geometry = True
+            else:
+                step = np.linalg.solve(hessian, -jacobian.T @ (weights * residual))
             if np.linalg.norm(step[:2]) > 0.3 or abs(step[2]) > 0.15:
                 result.reason = 'unstable scan correction'
                 return result
@@ -171,10 +184,17 @@ class PointToLineMatcher:
             result.reason = 'overlap or residual quality gate'
             return result
         result.valid = True
-        result.reason = 'accepted'
+        result.reason = 'accepted partial geometry' if result.partial_geometry else 'accepted'
         result.motion = motion
         variance = max(0.002 ** 2, float(np.mean(residual ** 2)))
-        result.covariance = np.linalg.inv(hessian) * variance
+        if result.partial_geometry:
+            # High uncertainty in unobserved modes, unlike a normal scan constraint.
+            variances = np.full(3, .05**2)
+            observable = eigenvalues > max(1e-7, eigenvalues[-1]/self.max_condition)
+            variances[observable] = variance/eigenvalues[observable]
+            result.covariance = (eigenvectors*variances) @ eigenvectors.T
+        else:
+            result.covariance = np.linalg.inv(hessian) * variance
         return result
 
 

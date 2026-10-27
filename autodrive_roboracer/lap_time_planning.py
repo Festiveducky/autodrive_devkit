@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--controller-config', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--iterations', type=int, default=60)
-    parser.add_argument('--steering-rate-fraction', type=float, default=.5)
+    parser.add_argument('--steering-rate-fraction', type=float, default=1.)
     args = parser.parse_args()
     root = Path(args.output)
     if root.exists() and any(root.iterdir()):
@@ -55,10 +55,11 @@ def main():
     p = yaml.safe_load(Path(args.controller_config).read_text())['nmpc_tracker']['ros__parameters']
     if abs(p['lf']+p['lr']-vehicle.wheelbase) > 1e-6:
         raise ValueError('controller and corridor vehicle geometry disagree')
-    limits = SpeedLimits(maximum=p['pace'], friction=p['friction'],
+    limits = SpeedLimits(maximum=p['maximum_speed'], friction=p['friction'],
                          grip_fraction=p['grip_fraction'],
                          lateral_acceleration=p['lateral_acceleration'],
-                         acceleration=p['acceleration'], deceleration=p['coast_deceleration'])
+                         acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
+                         steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase)
     line, alpha, report = optimize_time_line(
         grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
         max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction)

@@ -60,7 +60,13 @@ class MappingRosTests(unittest.TestCase):
             try:
                 spin(.4)
                 self.assertFalse(node.enabled)
+                from std_srvs.srv import SetBool
+                reply = node.require_map(SetBool.Request(data=True), SetBool.Response())
+                self.assertTrue(reply.success)
+                node.require_map(SetBool.Request(data=False), SetBool.Response())
                 node.enabled = True
+                reply = node.require_map(SetBool.Request(data=False), SetBool.Response())
+                self.assertFalse(reply.success)
                 for _ in range(20):
                     inputs()
                     spin(.05)

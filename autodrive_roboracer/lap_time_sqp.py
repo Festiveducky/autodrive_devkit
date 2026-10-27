@@ -5,7 +5,7 @@ accepted step must improve the real periodic speed-envelope time and pass dense
 footprint, steering-angle and steering-rate validation.
 """
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 
@@ -17,6 +17,7 @@ from autodrive_roboracer.minimum_curvature import linearization, path_from_offse
 from autodrive_roboracer.racing_reference import speed_profile
 from autodrive_roboracer.track_geometry import footprint_offsets, footprint_world, validate_path
 from autodrive_roboracer.track_planning import arc_samples
+from autodrive_roboracer.steering_smoothing import smooth_steering_seed
 
 
 def timed_path(path, limits, spacing=.04):
@@ -74,6 +75,14 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
     # Preserve baseline feasibility while reserving actuator authority for error
     # correction. This uses the given route and vehicle, never a named corner.
     steering_rate = min(hardware_rate, max(baseline_rate, steering_rate_fraction*hardware_rate))
+    # A reserved rate must constrain the velocity envelope itself. Comparing a
+    # hardware-rate envelope against a smaller rate rejects every rate-limited
+    # candidate regardless of how much its steering geometry improves.
+    limits = replace(limits, steering_rate=min(
+        steering_rate, limits.steering_rate or hardware_rate))
+    initial, initial_validation, baseline, admissible = assess(alpha0)
+    if not admissible:
+        raise ValueError('baseline violates consistent planning rate envelope')
     best_path, best_alpha = initial, alpha0.copy()
     best_time, best_validation = baseline, initial_validation
     history = []
@@ -86,13 +95,21 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
                                 np.r_[np.arange(m), (np.arange(m)+1) % m])), shape=(m, m)).tocsc()
     # A corridor-relative interior start permits a different local basin without
     # prescribing a corner shape. It is never deployed unless it beats the source.
-    starts = [alpha0]
+    smoothing_config = replace(config, max_steering_angle=min(
+        config.max_steering_angle, steering_limit))
+    smoothed, smoothing_history = smooth_steering_seed(
+        grid, corridor, smoothing_config, limits, alpha0,
+        iterations=min(12, max_iterations))
+    starts = [smoothed]
     if np.max(abs(alpha0)) > 1e-8:
         starts.append(alpha0*.5)
     for seed, start in enumerate(starts):
         path, validation, objective, good = assess(start)
         if not validation['valid'] or not validation.get('tracking_angle_valid'):
             continue
+        if good and objective < best_time:
+            best_path, best_alpha = path, start.copy()
+            best_time, best_validation = objective, validation
         alpha = start.copy()
         for iteration in range(max_iterations):
             k, j, _, b, jyaw = linearization(corridor, alpha, t)
@@ -233,5 +250,6 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
         hardware_steering_rate_rad_s=hardware_rate,
         baseline_planned_steering_rate_rad_s=baseline_rate,
         planning_steering_rate_budget_rad_s=steering_rate,
+        steering_smoothing_iterations=smoothing_history,
         validation=best_validation, iterations=history,
         limitation='local model-based optimum; no global or simulator lap-time guarantee')

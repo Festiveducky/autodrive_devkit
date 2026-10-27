@@ -16,7 +16,8 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32, String
 from std_srvs.srv import SetBool
 
-from autodrive_roboracer.gap_controller import ControllerConfig, compute_command
+from autodrive_roboracer.gap_controller import ControllerConfig
+from autodrive_roboracer.mapping_gap import compute_mapping_command
 from autodrive_roboracer.mapping_controller import SpeedConfig, SpeedController, conservative_scan
 
 
@@ -46,6 +47,8 @@ class MappingControllerNode(Node):
         self.map_health = {}
         self.map_health_time = -math.inf
         self.previous_angle = 0.0
+        self.last_steering = 0.0
+        self.disabled_at = -math.inf
         self.last_tick = time.monotonic()
         self.last_epoch = None
         root = Path(str(self.get_parameter('output_dir').value)).expanduser()
@@ -62,6 +65,7 @@ class MappingControllerNode(Node):
         self.create_subscription(String, '/local_odometry/status', self.on_health, 1)
         self.create_subscription(String, '/mapping_session/status', self.on_map_health, 1)
         self.create_service(SetBool, '/mapping_controller/enable', self.enable)
+        self.create_service(SetBool, '/mapping_controller/require_slam', self.require_map)
         self.create_timer(0.05, self.tick)
 
     def on_scan(self, msg):
@@ -96,7 +100,8 @@ class MappingControllerNode(Node):
         self.enabled = request.data
         self.speed_loop.reset()
         if not self.enabled:
-            self.publish(0, 0)
+            self.disabled_at = time.monotonic()
+            self.publish(0, self.last_steering if abs(self.filtered_speed or 0.) > .15 else 0.)
         response.success = True
         response.message = 'armed; waiting for healthy inputs' if self.enabled else 'coasting stop'
         return response
@@ -107,6 +112,15 @@ class MappingControllerNode(Node):
             self.map_health_time = time.monotonic()
         except (ValueError, TypeError):
             self.map_health = {}
+
+    def require_map(self, request, response):
+        """Allow enabling map checks while moving; disabling requires a stopped driver."""
+        if not request.data and self.enabled:
+            response.success, response.message = False, 'disable driver before relaxing map gate'
+        else:
+            self.require_slam = request.data
+            response.success, response.message = True, 'map requirement updated'
+        return response
 
     def publish(self, throttle, steering):
         self.steering_pub.publish(Float32(data=float(steering)))
@@ -123,6 +137,10 @@ class MappingControllerNode(Node):
         healthy = self.enabled
         if not healthy:
             reason = 'disabled'
+            if (not self.enabled and abs(speed) > .15 and now-self.disabled_at < 3.
+                    and now-self.scan_time < .3 and now-self.odom_time < .3):
+                steering = self.last_steering
+                reason = 'coasting with steering hold'
         elif now - self.scan_time > 0.3 or now - self.odom_time > 0.3:
             healthy, reason = False, 'stale scan or velocity'
         elif now - self.health_time > 1.0 or not self.health.get('tracking_valid', False):
@@ -132,10 +150,11 @@ class MappingControllerNode(Node):
                     or not self.map_health.get('tracking_valid', False)):
                 healthy, reason = False, 'scan/map agreement unavailable'
         if healthy:
-            command = compute_command(self.scan, self.steering_config, self.previous_angle)
+            command = compute_mapping_command(
+                self.scan, self.steering_config, self.previous_angle)
             self.previous_angle = command.target_angle
             steering = command.steering
-            clearance = min(command.front_clearance, command.target_distance)
+            clearance = command.path_clearance
             healthy = command.reason == 'driving'
             reason = command.reason
             throttle, reference = self.speed_loop.step(
@@ -152,6 +171,7 @@ class MappingControllerNode(Node):
             self.speed_loop.reset(speed if self.enabled else 0.0)
             if self.enabled:
                 self.speed_loop.previous_throttle = previous_throttle
+        self.last_steering = steering
         self.publish(throttle, steering)
         record = {'stamp_s': self.get_clock().now().nanoseconds / 1e9,
                   'enabled': self.enabled, 'healthy': healthy, 'reason': reason,

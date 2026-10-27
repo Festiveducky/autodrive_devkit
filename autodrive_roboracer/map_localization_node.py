@@ -105,7 +105,8 @@ class MapLocalizationNode(Node):
                 if self.localizer is None:
                     mount = self.planar(self.buffer.lookup_transform(
                         'roboracer_1', 'lidar', stamp).transform)
-                    self.localizer = MapLocalizer(self.matcher, compose(self.initial, mount))
+                    self.localizer = MapLocalizer(self.matcher, compose(self.initial, mount),
+                                                  allow_partial=True)
                 points = scan_points(scan.ranges, scan.angle_min, scan.angle_increment,
                                      scan.range_min, scan.range_max)
                 # Use continuous raw scan odometry only as an ICP initialization.
@@ -115,7 +116,19 @@ class MapLocalizationNode(Node):
                 self.last_processed = key
                 self.quality = {'valid': result.valid, 'reason': result.reason,
                                 'residual_m': result.residual_m, 'overlap': result.overlap,
+                                'raw_residual_m': result.raw_residual_m,
                                 'condition': result.condition,
+                                'partial_geometry': result.partial_geometry,
+                                'normal_diversity': result.normal_diversity,
+                                'at_search_bound': result.at_search_bound,
+                                'distance_since_full_match_m': self.localizer.partial_distance,
+                                'longitudinal_search_radius_m':
+                                    self.localizer.longitudinal_radius,
+                                'weak_recovery_attempted': self.localizer.recovery_attempted,
+                                'weak_recovery_selected': self.localizer.recovery_selected,
+                                'predicted_sensor_pose': self.localizer.predicted_pose.tolist(),
+                                'matched_sensor_pose': result.motion.tolist(),
+                                'raw_sensor_pose': raw_sensor.tolist(),
                                 'prior_source': 'raw_scan_odometry',
                                 'innovation_m_rad': self.localizer.innovation,
                                 'correction_confirmations': self.localizer.confirmations,

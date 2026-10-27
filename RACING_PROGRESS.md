@@ -4,7 +4,75 @@ Last updated: 2026-10-27. Read this file and `SIMULATOR_RUNBOOK.md` before conti
 
 ## Latest checkpoint: longitudinal localization recovery fixed and validated
 
-### Automatic mapping-to-maximum-pace run (2026-10-27, active)
+### Speed optimization toward 14-second laps (2026-10-27, in progress)
+
+User now requests minimum lap time, especially the apparent slowdown on the
+second half of the bridge and early straight-line slowing. Keep automatic mapping
+available, but reuse the saved map during optimization. No named corner, track
+coordinate, phase window or per-track parameter is introduced.
+
+Baseline combined run completed: **18 racing route laps, zero collisions**, full
+mapping -> path generation -> acquisition -> pace ramp -> normal stop. Pace
+increased from 2.0 to the calculated envelope peak 5.632997 m/s. Actual measured
+peak was 5.5106 m/s; best Unity lap 16.8224 s. Every sampled enabled report said
+tracking. Thus the slow section was primarily a planned speed limitation, not
+buffering. See `run/speed_bottleneck.png` and `.npz` under the evidence root below.
+Model time: 14.9362 s; removing steering-rate limits only as an offline diagnostic
+gave 12.0785 s. The actuator limit was not removed from control.
+
+Evidence root: `diagnostics/combined_maxpace_20261027T192609Z`.
+
+**Path algorithm:** a new generic steering-smoothing seed minimizes
+`integral (d(delta)/ds)^2 ds`, with `delta=atan(L*kappa)`. Spatial steering changes
+require temporal rate `delta_dot=v*d(delta)/ds`; a wavy curvature profile therefore
+forces speed dips even where the road appears open. Sequential QPs use exact
+spline curvature/heading Jacobians, footprint-clearance linearizations, original
+offset bounds and physical curvature limits. A smoothing step is retained only
+if dense nonlinear validation passes AND the periodic speed-envelope lap time
+`sum(2*ds/(v_i+v_(i+1)))` decreases. This is a time-improving seed for the existing
+lap-time SQP, not a claim that the smoothest path is always fastest. A failed QP
+or unsafe/non-improving proposal retains the source. Rotated/reversed synthetic
+tracks and deliberately invalid solver proposals are tested.
+
+**Planner consistency bug:** the previous optimizer computed velocity using a
+1.0 rad/s actuator envelope, then rejected that velocity against a smaller
+0.945 rad/s reserved planning budget. A reserved budget now also constrains its
+objective velocity envelope. For maximum-speed operation, the combined workflow
+and planner CLI use fraction 1.0, matching the tracker. CLI optimization now uses
+the configured vehicle maximum_speed, rather than an old initial pace value.
+The generated path remains calculated once while stopped. Mapping orchestration
+still invokes this planner automatically on any newly saved track.
+
+`run/speed_smooth_consistent`: validated model time **13.7153 s**, down from
+14.9362 s; seven smoothing steps. Minimum body clearance 0.195064 m vs required
+0.195031 m; planned steering rate 0.99194 rad/s <=1.0. This model improvement alone
+was insufficient proof: the first trial stopped on its clearance guard, without
+a collision. Its recordings are `speed_path_1793130547` and `speed_trials_bag`.
+
+**Velocity-source bug:** wheel data was considered stale at 150 ms in source
+selection, despite the propagation contract allowing the configured 300 ms
+sensor_timeout. The car could therefore switch from ~4 m/s wheels to a false
+1-2 m/s scan estimate while wheel data was still within the valid propagation
+window. Source selection now consistently uses sensor_timeout; the configured
+timeout itself was not extended. ROS regression covers the 200 ms case, retains
+scan-motion detection of locked wheels and true stale-wheel fallback.
+
+With this fix, `speed_wheels_1793131295` completed two circuits at a 5.5 m/s cap,
+zero collisions, wheel source throughout, peak logged cross-track error 0.0682 m,
+and **best Unity lap 15.3446 s**. Preview remained 0.35 s, so this isolates the
+path plus source correction. 277 full functional tests passed before the small
+source correction; its nine focused regressions and lint/build then passed.
+
+**Current comparison:** `speed_preview20_1793131507` is testing 0.20 s preview on
+the same path/cap. Baseline deceleration samples show speed/reference alignment
+lag around 0.10-0.15 s, rather than 0.35 s; reducing excessive preview may recover
+time from unnecessarily early slowing. Braking/acceleration/grip limits remain
+unchanged. No unsupported stronger braking coefficient has been adopted: the
+baseline has no sustained zero-throttle intervals to identify one reliably.
+An exploratory understeer fit had only 20 suitable samples and poor consistency
+at low load; do not adopt a fixed understeer multiplier from it.
+
+### Automatic mapping-to-maximum-pace run (2026-10-27, completed)
 
 Run: `diagnostics/combined_maxpace_20261027T192609Z/run`; recorder is in sibling
 `bag/`. Supervisor PID 5042 / terminal session 5975, recorder session 1271.

@@ -100,6 +100,10 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
     smoothed, smoothing_history = smooth_steering_seed(
         grid, corridor, smoothing_config, limits, alpha0,
         iterations=min(12, max_iterations))
+    smoothed, peak_history = smooth_steering_seed(
+        grid, corridor, smoothing_config, limits, smoothed,
+        iterations=min(12, max_iterations), power=4.)
+    smoothing_history += peak_history
     starts = [smoothed]
     if np.max(abs(alpha0)) > 1e-8:
         starts.append(alpha0*.5)

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from autodrive_roboracer.lap_time_sqp import timed_path
 from autodrive_roboracer.minimum_curvature import path_from_offsets
@@ -13,7 +14,8 @@ from autodrive_roboracer.track_geometry import PlanningConfig, validate_path
 from test_lap_time_planning import synthetic_corridor
 
 
-def test_wavy_steering_is_removed_only_when_the_validated_speed_envelope_improves():
+@pytest.mark.parametrize('power', [2., 4.])
+def test_wavy_steering_is_removed_only_when_the_validated_speed_envelope_improves(power):
     limits = SpeedLimits(maximum=6., friction=1., grip_fraction=.95,
                          lateral_acceleration=8.5, acceleration=1.5, deceleration=1.5,
                          steering_rate=1.)
@@ -22,7 +24,7 @@ def test_wavy_steering_is_removed_only_when_the_validated_speed_envelope_improve
         initial = .02*np.sin(np.arange(48)*2*np.pi*12/48)
         before = timed_path(path_from_offsets(corridor, initial), limits)[0]
         offsets, history = smooth_steering_seed(
-            grid, corridor, PlanningConfig(), limits, initial, iterations=4)
+            grid, corridor, PlanningConfig(), limits, initial, iterations=4, power=power)
         line = path_from_offsets(corridor, offsets)
         assert validate_path(grid, line, PlanningConfig())['valid']
         assert timed_path(line, limits)[0] < .99*before

@@ -10,6 +10,19 @@
 This directory hosts ROS 2 API (a meta-package), which supports modular algorithm development targetted towards autonomous driving. It uses client libraries for Python and C++, and can be therefore exploited by the users to develop their algorithms flexibly.
 </p>
 
+## Racing launcher
+
+```powershell
+python autodrive_devkit/racing_gui.py
+```
+
+Run from the repository root. A few Tkinter buttons handle Docker, ROS sourcing,
+bridge setup, fresh mapping/planning/racing, or saved-profile replay. Three racing
+laps by default; faster clean bests are archived after a completed fresh run.
+The **13.2597 s** record and both previous-track records are in `saved_profiles/`.
+See [SIMULATOR_RUNBOOK.md](SIMULATOR_RUNBOOK.md) for track selection, Unity
+Reset/Autonomous/Connect, console commands and replay limitations.
+
 ## SETUP
 
 1. Clone the `AutoDRIVE-RoboRacer-Sim-Racing` repository.

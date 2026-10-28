@@ -1,0 +1,137 @@
+{
+  "recording": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/pace_steering_timestamp_20261026T121507Z/drive_grip_v1",
+  "duration_s": 137.91320508299395,
+  "lap_crossings": [
+    {
+      "lap": 1,
+      "elapsed_s": 9.509457396998187,
+      "simulator_lap_s": 43.393798828125,
+      "rolling": false,
+      "wall_lap_s": null
+    },
+    {
+      "lap": 2,
+      "elapsed_s": 16.841790569000295,
+      "simulator_lap_s": 7.362599849700928,
+      "rolling": true,
+      "wall_lap_s": 7.332333172002109
+    },
+    {
+      "lap": 3,
+      "elapsed_s": 24.27227918499557,
+      "simulator_lap_s": 7.416600227355957,
+      "rolling": true,
+      "wall_lap_s": 7.430488615995273
+    },
+    {
+      "lap": 4,
+      "elapsed_s": 31.663246912998147,
+      "simulator_lap_s": 7.3007001876831055,
+      "rolling": true,
+      "wall_lap_s": 7.390967728002579
+    },
+    {
+      "lap": 5,
+      "elapsed_s": 39.149149053002475,
+      "simulator_lap_s": 7.536600112915039,
+      "rolling": true,
+      "wall_lap_s": 7.4859021400043275
+    },
+    {
+      "lap": 6,
+      "elapsed_s": 46.568146448989864,
+      "simulator_lap_s": 7.389599800109863,
+      "rolling": true,
+      "wall_lap_s": 7.41899739598739
+    },
+    {
+      "lap": 7,
+      "elapsed_s": 54.29293368400249,
+      "simulator_lap_s": 7.484600067138672,
+      "rolling": true,
+      "wall_lap_s": 7.724787235012627
+    },
+    {
+      "lap": 8,
+      "elapsed_s": 61.814573302995996,
+      "simulator_lap_s": 7.473599910736084,
+      "rolling": true,
+      "wall_lap_s": 7.521639618993504
+    },
+    {
+      "lap": 9,
+      "elapsed_s": 69.56945913599338,
+      "simulator_lap_s": 7.513599872589111,
+      "rolling": true,
+      "wall_lap_s": 7.754885832997388
+    },
+    {
+      "lap": 10,
+      "elapsed_s": 77.26516592099506,
+      "simulator_lap_s": 7.503600120544434,
+      "rolling": true,
+      "wall_lap_s": 7.695706785001676
+    },
+    {
+      "lap": 11,
+      "elapsed_s": 84.6445160019939,
+      "simulator_lap_s": 7.436600208282471,
+      "rolling": true,
+      "wall_lap_s": 7.379350080998847
+    },
+    {
+      "lap": 12,
+      "elapsed_s": 92.23459465299675,
+      "simulator_lap_s": 7.60860013961792,
+      "rolling": true,
+      "wall_lap_s": 7.590078651002841
+    },
+    {
+      "lap": 13,
+      "elapsed_s": 99.63431457399565,
+      "simulator_lap_s": 7.387599945068359,
+      "rolling": true,
+      "wall_lap_s": 7.399719920998905
+    },
+    {
+      "lap": 14,
+      "elapsed_s": 107.1874083129951,
+      "simulator_lap_s": 7.47760009765625,
+      "rolling": true,
+      "wall_lap_s": 7.553093738999451
+    },
+    {
+      "lap": 15,
+      "elapsed_s": 114.56938503899437,
+      "simulator_lap_s": 7.425600051879883,
+      "rolling": true,
+      "wall_lap_s": 7.381976725999266
+    },
+    {
+      "lap": 16,
+      "elapsed_s": 122.24921073298901,
+      "simulator_lap_s": 7.457600116729736,
+      "rolling": true,
+      "wall_lap_s": 7.679825693994644
+    },
+    {
+      "lap": 17,
+      "elapsed_s": 129.79334309499245,
+      "simulator_lap_s": 7.5706000328063965,
+      "rolling": true,
+      "wall_lap_s": 7.544132362003438
+    }
+  ],
+  "best_rolling_lap_s": 7.3007001876831055,
+  "collision_change": 0,
+  "faults": [],
+  "enabled_reasons": {
+    "waiting for fresh physical control step": 2,
+    "tracking": 2287
+  },
+  "peak_measured_speed_m_s": 6.076006540120656,
+  "moving_mean_speed_m_s": 4.3721347975428255,
+  "moving_tracking_rms_m": 0.05097280495816603,
+  "achieved_lateral_acceleration_p90_m_s2": 7.8814214881003615,
+  "grip_limit_identified": false
+}

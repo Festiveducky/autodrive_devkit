@@ -1,0 +1,8 @@
+local_odometry_node:
+  ros__parameters:
+    allow_partial_geometry: true
+    encoder_calibration_file: ''
+    meters_per_encoder_unit: 0.060904365472696495
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/full_speed_integrated_20261027T203439Z/parameterized_lat6_1793135209/odometry
+    refine_encoder_scale: false
+    use_sim_time: true

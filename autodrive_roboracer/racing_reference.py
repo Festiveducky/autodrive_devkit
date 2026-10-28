@@ -58,6 +58,7 @@ def speed_profile(s, curvature, length, limits):
     return v
 
 
+
 class RacingReference:
     """Original periodic spline plus an arc-length lookup; never use simulator GT."""
 

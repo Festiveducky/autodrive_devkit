@@ -1,0 +1,6 @@
+mapping_session:
+  ros__parameters:
+    localization_health_topic: /map_localization/status
+    mode: localization
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T011746_337911Z/localization
+    use_sim_time: true

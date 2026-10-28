@@ -186,3 +186,45 @@ def test_refuses_an_existing_stack_before_spawning(tmp_path):
     with pytest.raises(RuntimeError, match='existing stack'):
         cls.run(fake)
     assert order == []
+
+
+def test_full_mode_configures_full_profile_while_disabled_without_a_lap_ramp(tmp_path):
+    from rclpy.parameter import Parameter
+    from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode
+    from autodrive_roboracer.racing_reference import SpeedLimits
+
+    cls, fake, _ = session(tmp_path)
+    fake.options.update(pace_mode='full', maximum_pace=12.)
+    fake.values['control'] = {'unrestricted_profile_peak_m_s': 6.1}
+    tracker = MagicMock()
+    tracker.enabled, tracker.pace = False, .5
+    tracker.config.maximum_speed = 12.
+    tracker.route.limits = SpeedLimits(maximum=.5)
+    requests = []
+
+    def call(service, kind, request):
+        if service != '/race_driver/set_parameters':
+            return SimpleNamespace(success=True)
+        assert not tracker.enabled
+        result = NMPCTrackerNode.update_pace(
+            tracker, [Parameter.from_parameter_msg(p) for p in request.parameters])
+        assert result.successful, result.reason
+        requests.append(tracker.pace)
+        return SimpleNamespace(results=[result])
+
+    def enable(service, enabled):
+        if service == '/nmpc':
+            tracker.enabled = enabled
+
+    fake.call.side_effect, fake.enable.side_effect = call, enable
+    loop = SimpleNamespace(distance=25., clockwise=False, points=[], observe=lambda p: False)
+    with patch('autodrive_roboracer.race_session_node.LoopClosure', return_value=loop), \
+            patch('autodrive_roboracer.race_session_node.generate'), \
+            patch('autodrive_roboracer.race_session_node.get_package_prefix',
+                  return_value='/tmp'), \
+            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+        cls.run(fake)
+    assert requests == [6.1]
+    assert 'acquiring_path' not in [c.args[0] for c in fake.record.call_args_list]
+    assert any(c.args[0] == 'racing' and c.kwargs['pace_mode'] == 'full'
+               for c in fake.record.call_args_list)

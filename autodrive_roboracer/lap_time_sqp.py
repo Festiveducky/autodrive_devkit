@@ -17,7 +17,7 @@ from autodrive_roboracer.minimum_curvature import linearization, path_from_offse
 from autodrive_roboracer.racing_reference import speed_profile
 from autodrive_roboracer.track_geometry import footprint_offsets, footprint_world, validate_path
 from autodrive_roboracer.track_planning import arc_samples
-from autodrive_roboracer.steering_smoothing import smooth_steering_seed
+from autodrive_roboracer.steering_smoothing import smooth_steering_seed, optimize_parameterization
 
 
 def timed_path(path, limits, spacing=.04):
@@ -200,7 +200,8 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
             solver = osqp.OSQP()
             try:
                 solver.setup(P=h, q=g, A=matrix, l=lo, u=hi, eps_abs=1e-4, eps_rel=1e-4,
-                             max_iter=3000, verbose=False, polishing=True)
+                             max_iter=3000, verbose=False, polishing=True,
+                             adaptive_rho_interval=50)
                 result = solver.solve(raise_error=False)
             except Exception as exc:
                 history.append(dict(seed=seed, iteration=iteration, exception=str(exc)))
@@ -246,6 +247,23 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
                 break
             if not accepted or gain < 1e-5:
                 break
+    candidate, candidate_alpha, parameterized_corridor, knot_history = optimize_parameterization(
+        grid, corridor, smoothing_config, limits, best_alpha,
+        smoothing_iterations=min(8, max_iterations))
+    candidate_time, samples = timed_path(candidate, limits)
+    s, _, _, k, velocity, _ = samples
+    delta = np.arctan(config.wheelbase*k)
+    rate = velocity*abs(np.roll(delta, -1)-np.roll(delta, 1))/(2*(s[1]-s[0]))
+    check = validate_path(grid, candidate, config)
+    check.update(planned_steering_rate_rad_s=float(max(rate)),
+                 tracking_angle_valid=bool(max(abs(k)) <= limit+1e-6))
+    if (check['valid'] and check['tracking_angle_valid'] and max(rate) <= hardware_rate+1e-6
+            and candidate_time < best_time):
+        best_path, best_alpha, best_time, best_validation = (
+            candidate, candidate_alpha, candidate_time, check)
+        reference_knots = parameterized_corridor.reference.knots
+    else:
+        reference_knots = corridor.reference.knots
     improved = best_time < baseline-1e-4
     return best_path, best_alpha, dict(
         planner='lap_time_lifted_sqp', optimized=improved, fallback_used=not improved,
@@ -255,5 +273,6 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
         baseline_planned_steering_rate_rad_s=baseline_rate,
         planning_steering_rate_budget_rad_s=steering_rate,
         steering_smoothing_iterations=smoothing_history,
+        reference_knots=reference_knots.tolist(), parameterization_iterations=knot_history,
         validation=best_validation, iterations=history,
         limitation='local model-based optimum; no global or simulator lap-time guarantee')

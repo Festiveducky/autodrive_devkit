@@ -34,6 +34,19 @@ def synthetic_corridor(axes=(3., 3.), origin=(0., 0., 0.), clockwise=True):
 
 
 class TimingLineTests(unittest.TestCase):
+    def test_fixed_inputs_reproduce_geometry_and_profile_time(self):
+        grid, corridor = synthetic_corridor((3.2, 2.4))
+        limits = SpeedLimits(maximum=5., steering_rate=1.)
+        results = [optimize_time_line(grid, corridor, PlanningConfig(), limits, np.zeros(48),
+                                      max_iterations=1, steering_rate_fraction=1.)
+                   for _ in range(2)]
+        np.testing.assert_allclose(results[0][0].points, results[1][0].points, atol=1e-9)
+        np.testing.assert_allclose(results[0][0].knots, results[1][0].knots, atol=1e-9)
+        np.testing.assert_allclose(results[0][1], results[1][1], atol=1e-9)
+        self.assertAlmostEqual(results[0][2]['estimated_lap_s'],
+                               results[1][2]['estimated_lap_s'], places=9)
+        np.testing.assert_allclose(results[0][0].knots, results[0][2]['reference_knots'])
+
     def test_shorter_circle_can_beat_lower_curvature_with_same_vehicle_limits(self):
         grid, corridor = synthetic_corridor()
         limits = SpeedLimits(maximum=5.5, friction=1., grip_fraction=.95,

@@ -1,0 +1,10 @@
+{"phase": "starting", "wall_time": 1793150267.1164052, "options": {"output_dir": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T011746_337911Z", "calibration_file": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/encoder_calibration.json", "racing_config": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/racing_combined.yaml", "meters_per_encoder_unit": 0.059, "mapping_speed": 1.5, "initial_pace": 2.0, "maximum_pace": 12.0, "pace_mode": "full", "race_laps": 3, "mapping_timeout": 300.0, "planning_timeout": 240.0, "track_id": "track_2", "auto_save_best": true, "preset_library": "/home/autodrive_devkit/src/autodrive_devkit/saved_profiles"}}
+{"phase": "waiting_for_connection", "wall_time": 1793150267.3351796}
+{"phase": "mapping", "wall_time": 1793150272.3941622, "initial_pose": [4.466949007204507e-12, 8.647532704647408e-05, 4.5337704968062574e-07]}
+{"phase": "mapping_complete_waiting_for_coast", "wall_time": 1793150322.1180193, "mapped_distance_m": 43.37056514018337}
+{"phase": "coasting_before_planning", "wall_time": 1793150328.811307, "mapped_distance_m": 49.53065745118432}
+{"phase": "planning", "wall_time": 1793150334.477651, "map_prefix": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T011746_337911Z/mapping/track_1793150330985632221", "initial_pose": [4.948013502516578, -0.2330604211611379, 0.020762243139744393], "clockwise": false}
+{"phase": "localization_check", "wall_time": 1793150490.1689303, "initial_pose": [4.948013502516578, -0.2330604211611379, 0.020762243139744393]}
+{"phase": "pace_limit", "wall_time": 1793150494.33906, "maximum_pace": 6.352305841453394, "unrestricted_profile_peak_m_s": 6.352305841453394}
+{"phase": "racing", "wall_time": 1793150494.8961537, "pace": 6.352305841453394, "pace_mode": "full"}
+{"phase": "finished", "wall_time": 1793150539.3365545, "completed_laps": 3, "pace": 6.352305841453394}

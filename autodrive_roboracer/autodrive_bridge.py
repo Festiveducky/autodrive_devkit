@@ -33,7 +33,7 @@ import rclpy # ROS 2 client library (rcl) for Python (built on rcl C API)
 from rclpy.signals import SignalHandlerOptions
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy # Quality of Service (tune communication between nodes)
 import tf2_ros # ROS bindings for tf2 library to handle transforms
-from std_msgs.msg import Int32, Float32, Header # Int32, Float32 and Header message classes
+from std_msgs.msg import Int32, Float32, Header, String # ROS standard messages
 from geometry_msgs.msg import Point, TransformStamped # Point and TransformStamped message classes
 from sensor_msgs.msg import JointState, Imu, LaserScan, Image # JointState, Imu, LaserScan and Image message classes
 from nav_msgs.msg import Odometry # Odometry message class
@@ -54,6 +54,8 @@ from io import BytesIO # Manipulate bytes data in memory
 from PIL import Image # Python Imaging Library's (PIL's) Image module
 import gzip # Inbuilt module to compress and decompress data and files
 import signal
+import json
+from autodrive_roboracer.race_records import lap_state
 import autodrive_roboracer.config as config # AutoDRIVE Ecosystem ROS 2 configuration for RoboRacer vehicle
 from autodrive_roboracer.command_safety_ros import CommandSafetyAdapter, CommandSafetyExecutor
 
@@ -417,6 +419,10 @@ def bridge(sid, data):
         publish_last_lap_time_data(autodrive.last_lap_time)
         publish_best_lap_time_data(autodrive.best_lap_time)
         publish_collision_count_data(autodrive.collision_count)
+        stamp = sensor_stamp()
+        publishers['pub_lap_state'].publish(String(data=json.dumps(lap_state(
+            stamp.sec+stamp.nanosec*1e-9, simulator_time.epoch,
+            autodrive.lap_count, autodrive.last_lap_time, autodrive.collision_count))))
 
         ########################################################################
         # OUTGOING DATA
@@ -489,6 +495,8 @@ def main():
     ])
     publishers = {e.name: autodrive_bridge.create_publisher(e.type, e.topic, qos_profile)
                   for e in config.pub_sub_dict.publishers} # Publishers
+    publishers['pub_lap_state'] = autodrive_bridge.create_publisher(
+        String, '/autodrive/roboracer_1/lap_state', 1)
     callbacks = {
         '/autodrive/roboracer_1/throttle_command': command_safety.throttle,
         '/autodrive/roboracer_1/steering_command': command_safety.steering,

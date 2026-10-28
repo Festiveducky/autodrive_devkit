@@ -2,7 +2,212 @@
 
 Last updated: 2026-10-27. Read this file and `SIMULATOR_RUNBOOK.md` before continuing.
 
+## Saved-profile GUI-equivalent reproduction (2026-10-27 local)
+
+User reported collision/clearance failures during Run saved. Ran the identical host
+`racing_gui.py --cli run --preset 13p26s_20261027 --laps 3` execution path with an
+explicit reset and Autonomous/Connect. Completed three route circuits, zero
+collisions, rolling Unity laps **13.2757 / 13.2777 s**. Output and concise report:
+`diagnostics/launcher_run_20261028T010842_294889Z/reproduction_report.json` (UTC folder).
+No driving settings, frozen archive files or velocity envelope were changed.
+
+Both failures used the same effective driving parameters as the original best;
+only artifact/output locations differed. First failed recording's ground-truth
+pose (evaluation only) started about 1.15 m from the archived reset position. Second
+started correctly but raw controller logs contain 233.9/199.8 ms physical update
+gaps immediately before the final-turn clearance fault; clean reproduction maximum
+was 84 ms and had no intervals over 100 ms. This supports timing sensitivity without
+identifying the cause of those delays. Build byte-compilation warnings are harmless.
+The frozen supervisor's race_laps=0 log is its unused internal default; replay.py
+uses the explicit --laps=3 and correctly completed three circuits. User will try to
+reproduce; do not change tuning or relax gates based on an unconfirmed cause.
+
+## Latest checkpoint: frozen records and simple launcher
+
+Current-track best **13.259699821472168 s**, last 13.263699531555176 s; three route
+circuits with zero collisions. Frozen `saved_profiles/13p26s_20261027` contains the
+executed runtime, map/image/compressed SLAM graph, optimized line, exact reconstructed
+velocity envelope, effective parameters, JSON evidence and SHA256SUMS. Source default
+lateral budget is now the validated global **6.0 m/s²**; acceleration 2.0, coasting
+1.5, preview 0.12 and steering remain unchanged. Earlier checkpoints below preserve
+superseded experiments. No Git index changes were made.
+
+Implemented: standard-library host `racing_gui.py` (Tkinter), Docker/ROS setup wrapper,
+owned-session console manager, saved-profile library and clean-lap autosave. Buttons
+Map and race / Run saved / Stop, plus track/profile selection and lap count. Both
+fresh and replay modes default to **three racing laps**. Mapping and one-time
+planning remain available; no extra driving controller was introduced for this UI.
+
+Previous-track historical 7.3007 s and later stable 7.4266 s maps/paths/settings are
+retained separately. Original executable source was not archived; these profiles
+freeze a current compatibility runtime with explicit limitations. Their original
+times are historical evidence, not a newly validated replay guarantee.
+
+Concepts/math: skip the first finish crossing after racing begins. For successive
+crossings require `abs(T_last - (stamp_next-stamp_previous)) <= max(0.15, 0.02*T_last)`.
+Paired lap/count/collision/epoch telemetry from one bridge packet prevents matching
+an old duration to a new count because of ROS delivery order. Faults, recovery,
+startup acquisition, changed pace, resets and collision invalidate the interval.
+Only normally completed sessions can promote `T_candidate < T_saved` for the chosen
+track. This measures empirical lap performance; it does not establish a global
+optimum or identify friction from a single lap time.
+
+Copying and compression occur after stopping. Staged snapshots are validated and
+checksummed, then atomically renamed; prior records are never overwritten. Generic
+replay verifies map/path validity and exact stored velocity-envelope equality.
+Track identity is selected by the user; no coordinate-specific planner/controller
+rules were added. Incorrect labels/start pose, changed physics or runtime versions
+can prevent reproducing a historical result. Manifests retain provenance.
+
+Automated checks: native hidden Windows Tk construction, track/profile selection,
+three-lap default and console listing passed; clean-lap/reset/collision/pace,
+process ownership and immutable archive/profile tests passed. **303 tests passed**
+(71.65 s), followed by 20 archive/promotion checks after provenance metadata changes.
+Changed-file lint, installed ROS constructor/defaults, shell syntax, all three
+replay checksum commands, GUI Docker/build preparation, and git diff --check passed.
+The base-image dependency probe found missing newer libraries, so first-start setup
+now installs them in the task container. Current-container dependency probe passed;
+full clean-container network installation remains unverified. A real manager
+start/Stop test with a dummy sleeping child also passed: the owned child exited,
+its state/lock were removed, and no ROS driver was launched. Simulator validation: original 13.2597 run remains valid evidence;
+new GUI/autosave and historical compatibility replays still need live acceptance.
+Next: one fresh three-lap GUI run; inspect finished state and autosave_result.json,
+then replay the current-track saved profile. No reset between mapping and racing.
+Setup and console commands are at the top of SIMULATOR_RUNBOOK.md.
+
 ## Latest checkpoint: longitudinal localization recovery fixed and validated
+
+### Fresh-map regression: spline knots, reproducibility, and retained fast path
+
+Latest user steering: the integrated fresh-map run felt slower; compare against
+the retained 14.06 s route and make optimization robust across tracks, rather than
+discarding a known good result or adding section-specific speed overrides.
+
+The end-to-end `full_speed_integrated_20261027T203439Z/run` **completed mapping,
+planning and three full-profile racing laps, zero collisions**, then stopped.
+However, latest clean Unity laps were 16.7544/16.8044 s. The 14.0571 s route and
+all velocities/settings/recordings remain under the earlier `combined_maxpace...`
+root. Do not present the slower fresh-map test as a 14-second validation.
+
+Comparison evidence is saved under the fresh run:
+`old_path_aligned.npz`, `old_path_refined_alignment.npz`,
+`old_path_new_map_validation.json`, `warm_start_offsets.npz`.
+Initial sensor-only alignment used the unchanged stopped vehicle pose between
+recordings; occupied-wall ICP refined it (0.02193 m residual, 100% overlap), with
+no simulator-ground-truth input. After alignment, the old 13.054 s model curve
+misses fresh-map clearance by only about 0.000928 m (0.194103 vs 0.195031 m).
+The fresh optimized curve was 15.7359 s model time. Input maps differ, but this
+nearly feasible faster solution exposed optimizer/basis sensitivity.
+
+**Root numerical issue:** racing-line offsets change distances between spline
+nodes, but interpolation retained the centerline's knots. Reprojecting almost the
+same old geometry onto the new centerline basis inflated model time to 15.898 s.
+For the fresh path, changing only knots toward actual line-chord spacing reduced
+model time 15.7359 ->14.2140 s; a clearance-safe partial blend gave 14.3879 s.
+This produces artificial curvature-rate bottlenecks from parameterization rather
+than substantial physical changes to the road.
+
+**General correction now in source:** `optimize_parameterization` in
+`steering_smoothing.py` performs two bounded outer cycles. Redistribute knots
+toward racing-line chord lengths, normalized to retain the same total parameter
+period. Node positions, unit corridor directions and physical width bounds do not
+change in this step. Select only faster candidates passing dense nonlinear
+footprint/steering validation, then freeze that new spline basis while applying
+the existing quadratic/quartic smoothing QPs. Their analytic Jacobians remain
+consistent with each frozen basis. All accepted stages decrease the real periodic
+speed-profile time. No map section, direction, coordinate or old-track path is
+hardcoded. This corrects initialization/representation sensitivity rather than
+claiming a global optimum.
+
+The final basis knots are returned in the planner report and serialized into the
+output corridor as well as the path; a later planning call can reconstruct the
+same geometry. CLI now also saves `speed_profile.npz` (s, xy, curvature, velocity,
+length, limits and map hash). Geometry and speed stay separate interfaces.
+
+Prototype on the fresh map: model time 15.7359 ->12.3248 after the first redistribution
+and smoothing, then 11.7873 after the second; all footprint checks passed. This is
+not live validation yet. The integrated planner calculation is running as terminal
+session 3283, output `run/parameterized_optimizer`, log `.log` beside it. No driving
+stack is active; the full-run bag recorder was stopped with SIGINT to owned PID
+7313. `/tmp/full_speed_recording` and `/tmp/combined_run_dir` identify this dataset.
+
+**Determinism correction:** source now explicitly sets OSQP
+`adaptive_rho_interval=50`. Inspection of installed OSQP 1.1.3 showed its default
+was already fixed-iteration /50; the earlier suspicion that timer-dependent rho
+updates caused this regression was disproven. Synthetic fixed-input repetition
+reproduces points, knots, offsets and model time to 1e-9. Different SLAM maps and
+bases were the material difference. Do not repeat the timer-default claim.
+
+Focused checks: 10 steering-smoothing/lap-time tests passed in 24.36 s, including
+unchanged-waypoint knot redistribution, rotated/reversed tracks, serialization
+basis consistency and deterministic repetition; lint passed. Final full suite is
+currently running (session 72971). Next: inspect saved-map result, finish tests,
+build, then validate the new route from the current stopped pose on the SAME
+fresh map at its full computed profile. Do not remap again for that comparison.
+Use the fresh run's final matched map pose to initialize; temporary old trial
+scripts point at the previous map/frame and MUST be adapted before reuse.
+
+### Retained speed result and full-profile integration (2026-10-27)
+
+User asked to finish once improvements diminish and integrate mapping -> optimized
+path -> immediate full-profile driving. Retain the validated general optimizer;
+experimental direct finite-difference time polishing and coarse reparameterization
+did not beat the validated candidate after constraints and were removed from the
+production sources. No experimental unsafe curve was exported or driven.
+
+Retained result: `combined_maxpace_20261027T192609Z/speed_peak12_1793132072`:
+**three clean circuits, zero collisions, best Unity lap 14.0571 s, last lap
+14.0611 s**, all 243 logged enabled samples tracking and using wheel velocity.
+Peak logged cross-track error 0.0810 m; measured peak 6.1710 m/s. Baseline was
+16.8224 s / 5.5106 m/s. This is a roughly 16.4% lap-time improvement, not a claim
+of absolute tire/vehicle top speed or a global path optimum.
+
+Candidate: `combined_maxpace_20261027T192609Z/run/speed_peak_smooth/path.npz`.
+Model time at acceleration 2.0 m/s^2 is 13.0540 s. The second raised section still
+has a residual local rate bottleneck; do not claim it now matches the first one's
+speed. The quadratic/quartic smoothing improves the overall time without a
+section-specific override. Further gains require a better numerical/path/dynamics
+model, not a forced speed override through the remaining rate-limited geometry.
+
+**Quartic extension:** IRLS weights the local steering derivative by its squared
+magnitude to minimize an approximation to `integral |d(delta)/ds|^4 ds`, after the
+quadratic pass. This emphasizes isolated spikes. Critical footprint samples from
+dense validation are fed back into the next geometric QP so an unrelated corner
+does not merely force a tiny global line-search step. Both passes retain only
+strictly faster, dense-safe paths; failed or non-improving steps retain the source.
+Original offset, footprint, steering-angle and steering-rate limits remain active.
+
+**Production settings:** `racing_combined.yaml` now uses acceleration 2.0 m/s^2 and
+speed preview 0.12 s, as in the retained live trial. Braking remains 1.5 m/s^2;
+grip, steering authority and clearance margins were not raised/relaxed. These are
+vehicle/controller parameters shared by tracks, not per-track turn tuning.
+
+**New default workflow:** `pace_mode=full`. After stationary localization checks,
+set the complete cached speed envelope while the tracker is disabled, then arm.
+No multi-lap pace learning or rolling parameter jump is required. An aligned
+initial pose uses normal acceleration immediately. If the stopped pose is off
+the line by >=0.10 m or heading by >=0.12 rad, a one-time 0.5 m/s cap captures it;
+after 0.75 physical seconds aligned the cap releases without disabling/restarting
+the controller. This prevents the previously demonstrated off-line rapid-launch
+failure while avoiding needless capture for an aligned car. Status exposes
+`startup_path_acquisition`. The path/profile are cached; there is no SLAM or path
+optimization during racing. `pace_mode=progressive` retains the old comparison.
+Full mode defaults to continuous racing (`race_laps=0`); use an explicit finite
+lap count for testing. Existing watchdog, localization and body-clearance stops
+remain active. Tests verify full-mode profile selection before arming, no lap
+ramp, no delay when aligned, and sustained capture when off-line.
+
+Checks: **281 functional tests passed**, one warning, 53.48 s; changed-file lint
+and colcon build passed. Mapping behavior was retained.
+
+**Current end-to-end test:** `diagnostics/full_speed_integrated_20261027T203439Z/run`,
+supervisor PID 7357 / terminal session 76422; sibling bag recorder session 15271.
+Launch: `pace_mode:=full race_laps:=3 meters_per_encoder_unit:=0.059`.
+Started from the current safely stopped pose without another reset; Unity
+reconnected. Mapping loop recognized at 44.408 m; handoff/planning/racing pending.
+No tests/builds/fits/plots while driving. Runtime pointers `/tmp/combined_run_dir`
+and `/tmp/full_speed_recording`; old speed-comparison root remains recorded in
+`/tmp/maximum_pace_recording`. Preserve recordings; user Git index is untouched.
 
 ### Speed optimization toward 14-second laps (2026-10-27, in progress)
 

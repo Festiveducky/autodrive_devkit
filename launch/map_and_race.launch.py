@@ -20,10 +20,13 @@ def generate_launch_description():
         'meters_per_encoder_unit': '0.0',
         'racing_config': str(share/'config/racing_combined.yaml'),
         'mapping_speed': '1.5', 'initial_pace': '2.0', 'maximum_pace': '12.0',
-        'race_laps': '0', 'mapping_timeout': '300.0', 'planning_timeout': '240.0',
+        'pace_mode': 'full',
+        'race_laps': '3', 'mapping_timeout': '300.0', 'planning_timeout': '240.0',
+        'track_id': 'new_track', 'auto_save_best': 'true',
+        'preset_library': '/home/autodrive_devkit/src/autodrive_devkit/saved_profiles',
     }
     parameters = {key: ParameterValue(LaunchConfiguration(key), value_type=(
-        int if key == 'race_laps' else float if key in (
+        bool if key == 'auto_save_best' else int if key == 'race_laps' else float if key in (
             'mapping_speed', 'initial_pace', 'maximum_pace', 'mapping_timeout',
             'planning_timeout', 'meters_per_encoder_unit') else str)) for key in defaults}
     return LaunchDescription([

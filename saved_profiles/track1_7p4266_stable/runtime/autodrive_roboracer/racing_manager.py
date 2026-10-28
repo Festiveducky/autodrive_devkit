@@ -1,0 +1,117 @@
+"""Console lifecycle for the small host GUI. Stop only this launcher's owned session."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+from autodrive_roboracer.race_presets import list_presets, safe_name, verify
+
+
+BASE = Path('/home/autodrive_devkit/src/autodrive_devkit')
+STATE = BASE/'diagnostics/launcher_state.json'
+
+
+def token(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def active():
+    if not STATE.exists():
+        return None
+    value = json.loads(STATE.read_text())
+    return value if token(value['pid']) == value['token'] else None
+
+
+def stop():
+    value = active()
+    if value:
+        os.kill(value['pid'], signal.SIGINT)
+        print('Stop requested; the controller will coast on its path before shutdown.', flush=True)
+    else:
+        print('No launcher-owned run is active.', flush=True)
+
+
+def command(mode, track, laps, preset, output):
+    if laps < 0:
+        raise ValueError('laps must be nonnegative')
+    if mode == 'map':
+        safe_name(track)
+        return ['python3', '-c',
+                'from autodrive_roboracer.race_session_node import main; main()',
+                '--ros-args', '-p', 'output_dir:='+str(output), '-p', 'track_id:='+track,
+                '-p', 'race_laps:='+str(laps), '-p', 'pace_mode:=full',
+                '-p', 'meters_per_encoder_unit:=0.059', '-p', 'auto_save_best:=true']
+    safe_name(preset)
+    root = BASE/'saved_profiles'/preset
+    verify(root)
+    return ['bash', str(root/'replay.sh'), '--laps', str(laps), '--output', str(output)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['map', 'run', 'stop', 'status', 'list'])
+    parser.add_argument('--track', default='track_2')
+    parser.add_argument('--preset', default='13p26s_20261027')
+    parser.add_argument('--laps', type=int, default=3)
+    args = parser.parse_args()
+    if args.action == 'stop':
+        stop()
+        return
+    if args.action == 'status':
+        print(json.dumps(active()))
+        return
+    if args.action == 'list':
+        print(json.dumps(list_presets(BASE/'saved_profiles'), indent=2))
+        return
+    if active():
+        raise RuntimeError('Another launcher run is active; press Stop and wait first.')
+    output = BASE/'diagnostics'/('launcher_'+args.action+'_'+
+                                datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
+    cmd = command(args.action, args.track, args.laps, args.preset, output)
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive ownership file also serializes simultaneous console/GUI requests.
+    lock = STATE.with_suffix('.lock')
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise RuntimeError('Launcher lock exists; another start/build is in progress.')
+    child = None
+    interrupted = False
+
+    def request_stop(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+        if child is not None and child.poll() is None:
+            child.send_signal(signal.SIGINT)
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    try:
+        STATE.write_text(json.dumps(dict(pid=os.getpid(), token=token(os.getpid()),
+                                         mode=args.action, output=str(output))))
+        print('Starting '+args.action+'. Reset Unity, select Autonomous, then Connect.\n'
+              'Output: '+str(output), flush=True)
+        child = subprocess.Popen(cmd, start_new_session=True)
+        if interrupted:
+            child.send_signal(signal.SIGINT)
+        code = child.wait()
+        if code and not interrupted:
+            raise SystemExit(code)
+    finally:
+        if child is not None and child.poll() is None:
+            child.send_signal(signal.SIGINT)
+            child.wait(timeout=60)
+        STATE.unlink(missing_ok=True)
+        lock.rmdir()
+
+
+if __name__ == '__main__':
+    main()

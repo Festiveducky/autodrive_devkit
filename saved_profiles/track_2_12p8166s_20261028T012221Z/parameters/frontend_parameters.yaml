@@ -1,0 +1,8 @@
+local_odometry_node:
+  ros__parameters:
+    allow_partial_geometry: true
+    encoder_calibration_file: ''
+    meters_per_encoder_unit: 0.059
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T011746_337911Z/odometry
+    refine_encoder_scale: false
+    use_sim_time: true

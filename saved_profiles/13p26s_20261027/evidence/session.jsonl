@@ -1,0 +1,4 @@
+{"phase": "starting", "wall_time": 1793135209.1400888, "options": {"output_dir": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/full_speed_integrated_20261027T203439Z/parameterized_lat6_1793135209", "calibration_file": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/encoder_calibration.json", "racing_config": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/racing_combined.yaml", "meters_per_encoder_unit": 0.0, "mapping_speed": 1.5, "initial_pace": 2.0, "maximum_pace": 12.0, "pace_mode": "full", "race_laps": 0, "mapping_timeout": 300.0, "planning_timeout": 240.0}}
+{"phase": "stationary_check", "wall_time": 1793135209.3309171, "initial_pose": [1.3502437018279876, 0.8515602183080517, -5.591441680837409]}
+{"phase": "racing", "wall_time": 1793135213.8105884, "pace": 6.277766311765418}
+{"phase": "finished", "wall_time": 1793135259.3756063, "route_laps": 3}

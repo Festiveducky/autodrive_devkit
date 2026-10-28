@@ -1,0 +1,73 @@
+{
+  "drive_frozen_baseline": {
+    "crossings": 5,
+    "collision_change": 0,
+    "laps": [
+      {
+        "lap_counter": 1,
+        "last_lap_time_s": 101.63680267333984
+      },
+      {
+        "lap_counter": 2,
+        "last_lap_time_s": 7.787600040435791
+      },
+      {
+        "lap_counter": 3,
+        "last_lap_time_s": 7.795599937438965
+      },
+      {
+        "lap_counter": 4,
+        "last_lap_time_s": 7.788599967956543
+      },
+      {
+        "lap_counter": 5,
+        "last_lap_time_s": 7.764599800109863
+      }
+    ],
+    "best_lap_s": 7.764599800109863,
+    "rolling_lap_median_s": 7.788100004196167,
+    "faults": []
+  },
+  "drive_frozen_candidate": {
+    "crossings": 8,
+    "collision_change": 0,
+    "laps": [
+      {
+        "lap_counter": 6,
+        "last_lap_time_s": 34.5635986328125
+      },
+      {
+        "lap_counter": 7,
+        "last_lap_time_s": 7.451600074768066
+      },
+      {
+        "lap_counter": 8,
+        "last_lap_time_s": 7.476600170135498
+      },
+      {
+        "lap_counter": 9,
+        "last_lap_time_s": 7.439599990844727
+      },
+      {
+        "lap_counter": 10,
+        "last_lap_time_s": 7.47760009765625
+      },
+      {
+        "lap_counter": 11,
+        "last_lap_time_s": 7.443600177764893
+      },
+      {
+        "lap_counter": 12,
+        "last_lap_time_s": 7.426599979400635
+      },
+      {
+        "lap_counter": 13,
+        "last_lap_time_s": 7.443600177764893
+      }
+    ],
+    "best_lap_s": 7.426599979400635,
+    "rolling_lap_median_s": 7.443600177764893,
+    "faults": []
+  },
+  "status": "Paused at user request; no further driving. Different track requires a new map/corridor/path."
+}

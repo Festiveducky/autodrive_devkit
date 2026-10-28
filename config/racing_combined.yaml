@@ -1,10 +1,10 @@
 # Combined workflow: full physical steering authority for arbitrary sharp tracks.
 # Experimental grip-aware speed profile on the unchanged validated path.
 # Serialized tire curve supplies a nominal prior; effective friction is not identified.
-# 8.5 m/s^2 lateral budget is below observed yaw-response loss near 9.3 m/s^2.
+# Global 6.0 m/s^2 budget validated with the spline-parameterized 13.2597 s line.
 nmpc_tracker:
   ros__parameters:
-    acceleration: 1.5
+    acceleration: 2.0
     actuator_delay: 0.065
     blend_speed: 1.0
     clearance_slack_max: 0.08
@@ -16,7 +16,7 @@ nmpc_tracker:
     grip_fraction: 0.95
     horizon: 15
     inertia: 0.06
-    lateral_acceleration: 8.5
+    lateral_acceleration: 6.0
     lf: 0.165
     lr: 0.165
     mass: 3.5
@@ -43,7 +43,7 @@ nmpc_tracker:
     use_sim_time: true
     geometric_yaw_feedback_gain: 0.0
     geometric_speed_lookahead: 0.25
-    speed_reference_preview: 0.35
+    speed_reference_preview: 0.12
     geometric_feedforward_multiplier: 1.0
     continuous_speed_control: true
     speed_throttle_fall_rate: 0.12

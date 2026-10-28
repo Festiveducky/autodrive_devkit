@@ -1,0 +1,9 @@
+map_localization:
+  ros__parameters:
+    initial_pose:
+    - 1.3502437018279876
+    - 0.8515602183080517
+    - -5.591441680837409
+    map_file: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/full_speed_integrated_20261027T203439Z/run/mapping/track_1793133391664991889.yaml
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/full_speed_integrated_20261027T203439Z/parameterized_lat6_1793135209/localization
+    use_sim_time: true

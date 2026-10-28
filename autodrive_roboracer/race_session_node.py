@@ -28,6 +28,7 @@ from autodrive_roboracer.race_workflow import (
 )
 from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap
 from autodrive_roboracer.track_planning import generate
+from autodrive_roboracer.race_records import CleanLapBest
 
 
 class RaceSession(Node):
@@ -41,7 +42,9 @@ class RaceSession(Node):
                         racing_config=str(share/'config/racing_combined.yaml'),
                         meters_per_encoder_unit=0.,
                         mapping_speed=1.5, initial_pace=2., maximum_pace=12.,
-                        race_laps=0, mapping_timeout=300., planning_timeout=240.)
+                        pace_mode='full', race_laps=3, mapping_timeout=300., planning_timeout=240.,
+                        track_id='new_track', auto_save_best=True,
+                        preset_library='/home/autodrive_devkit/src/autodrive_devkit/saved_profiles')
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.options = {key: self.get_parameter(key).value for key in defaults}
@@ -59,6 +62,7 @@ class RaceSession(Node):
         self.speed = math.inf
         self.collision_start = None
         self.handoff_grid = None
+        self.best_lap = CleanLapBest()
         self.map_receipt = -math.inf
         mapping = yaml.safe_load((share/'config/mapping_controller.yaml').read_text())
         self.mapping_limits = mapping['mapping_controller']['ros__parameters']
@@ -73,7 +77,8 @@ class RaceSession(Node):
                            ('/mapping_session/status', 'mapping'),
                            ('/map_localization/status', 'localization'),
                            ('/mapping_controller/status', 'mapping_control'),
-                           ('/nmpc/status', 'control')]:
+                           ('/nmpc/status', 'control'),
+                           ('/autodrive/roboracer_1/lap_state', 'lap_state')]:
             self.subscriptions_kept.append(self.create_subscription(
                 String, topic, lambda m, k=key: self.receive(k, json.loads(m.data)), 1))
         self.subscriptions_kept.append(self.create_subscription(
@@ -249,6 +254,9 @@ class RaceSession(Node):
         if existing:
             raise RuntimeError('stop the existing stack before starting: '+str(sorted(existing)))
         conversion = self.options.get('meters_per_encoder_unit', 0.)
+        pace_mode = self.options.get('pace_mode', 'progressive')
+        if pace_mode not in ('full', 'progressive'):
+            raise ValueError('pace_mode must be full or progressive')
         if not math.isfinite(conversion) or not 0 <= conversion < 1:
             raise ValueError('meters_per_encoder_unit must be zero '
                              'or a finite conversion below one')
@@ -291,7 +299,7 @@ class RaceSession(Node):
         loop = LoopClosure()
         loop.observe(self.values['filtered_odometry']['pose'])
         self.enable('/mapping_controller', True)
-        self.record('mapping')
+        self.record('mapping', initial_pose=[float(x) for x in self.pose()])
         closed = False
 
         def returned():
@@ -360,25 +368,41 @@ class RaceSession(Node):
             pace.limit_to_profile(peak)
             self.record('pace_limit', maximum_pace=pace.maximum,
                         unrestricted_profile_peak_m_s=peak)
-        self.enable('/nmpc', True)
-        capture_pace = min(.5, pace.pace)
-        while True:
-            self.record('acquiring_path', pace=capture_pace)
-            acquisition = PathAcquisition()
-            self.wait(lambda: self.fresh('control')
-                      and acquisition.observe(self.values['control']), 30.,
-                      'low-speed path acquisition failed')
-            if capture_pace >= pace.pace:
-                break
-            capture_pace = min(pace.pace, capture_pace+.5)
+        if pace_mode == 'full':
+            if peak is None:
+                raise RuntimeError('full-speed mode requires the cached profile peak')
+            pace.pace = pace.maximum = min(pace.maximum, float(peak))
             request = SetParameters.Request()
-            request.parameters = [Parameter('pace', value=capture_pace).to_parameter_msg()]
+            request.parameters = [Parameter('pace', value=pace.pace).to_parameter_msg()]
             reply = self.call('/race_driver/set_parameters', SetParameters, request)
             if not all(result.successful for result in reply.results):
-                reasons = '; '.join(result.reason for result in reply.results
-                                    if not result.successful)
-                raise RuntimeError('starting pace update rejected: '+reasons)
-        self.record('racing', pace=pace.pace)
+                raise RuntimeError('full-speed profile update rejected while disabled')
+            self.wait(lambda: self.fresh('control')
+                      and self.values['control'].get('input_ready', False)
+                      and abs(self.values['control'].get('pace_m_s', 0.)-pace.pace) < 1e-6
+                      and self.fresh('localization')
+                      and self.values['localization'].get('tracking_valid', False),
+                      15., 'fresh inputs unavailable after full-profile update', .5)
+        self.enable('/nmpc', True)
+        if pace_mode == 'progressive':
+            capture_pace = min(.5, pace.pace)
+            while True:
+                self.record('acquiring_path', pace=capture_pace)
+                acquisition = PathAcquisition()
+                self.wait(lambda: self.fresh('control')
+                          and acquisition.observe(self.values['control']), 30.,
+                          'low-speed path acquisition failed')
+                if capture_pace >= pace.pace:
+                    break
+                capture_pace = min(pace.pace, capture_pace+.5)
+                request = SetParameters.Request()
+                request.parameters = [Parameter('pace', value=capture_pace).to_parameter_msg()]
+                reply = self.call('/race_driver/set_parameters', SetParameters, request)
+                if not all(result.successful for result in reply.results):
+                    reasons = '; '.join(result.reason for result in reply.results
+                                        if not result.successful)
+                    raise RuntimeError('starting pace update rejected: '+reasons)
+        self.record('racing', pace=pace.pace, pace_mode=pace_mode)
         while not self.options['race_laps'] or pace.laps < self.options['race_laps']:
             self.pump()
             if not self.fresh('control', 1.5):
@@ -386,15 +410,21 @@ class RaceSession(Node):
             status = self.values['control']
             if status.get('fault'):
                 raise RuntimeError('tracker: '+status['fault'])
+            if self.values.get('lap_state') and self.fresh('lap_state'):
+                candidate = self.best_lap.observe(self.values['lap_state'], status)
+                if candidate:
+                    # Tiny metadata only while moving. Archive/code copying waits until close().
+                    (self.root/'best_candidate.json').write_text(json.dumps(candidate, indent=2))
+                    self.get_logger().info(f"Clean lap candidate: {candidate['lap_s']:.4f} s")
             requested = pace.observe(status)
-            if requested:
+            if requested and pace_mode == 'progressive':
                 req = SetParameters.Request()
                 req.parameters = [Parameter('pace', value=requested).to_parameter_msg()]
                 reply = self.call('/race_driver/set_parameters', SetParameters, req)
                 if all(r.successful for r in reply.results):
                     pace.accepted(requested)
                     self.record('racing', pace=pace.pace, completed_laps=pace.laps)
-            if pace.maximum_validated:
+            if pace_mode == 'progressive' and pace.maximum_validated:
                 self.record('maximum_pace_validated', pace=pace.pace,
                             completed_laps=pace.laps)
                 break
@@ -432,6 +462,17 @@ def main(args=None):
         raise
     finally:
         node.close()
+        if (node.phase == 'finished' and node.options['auto_save_best']
+                and (node.root/'best_candidate.json').exists()):
+            from autodrive_roboracer.race_presets import save_session_best
+            try:
+                result = save_session_best(node.root, node.options['preset_library'],
+                                           node.options['track_id'])
+            except Exception as exc:
+                result = dict(saved=False, error=str(exc))
+                node.get_logger().error('Best-lap archive failed: '+str(exc))
+            (node.root/'autosave_result.json').write_text(json.dumps(result, indent=2))
+            node.get_logger().info('Best-lap archive: '+json.dumps(result))
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

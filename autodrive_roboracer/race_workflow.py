@@ -117,6 +117,24 @@ class PathAcquisition:
         return False
 
 
+class InitialPathCapture:
+    """Use the full envelope immediately if aligned; otherwise capture gently once."""
+
+    def __init__(self, error, heading):
+        if not all(math.isfinite(v) for v in (error, heading)):
+            raise ValueError('initial path alignment must be finite')
+        self.active = error >= .1 or abs(heading) >= .12
+        self.gate = PathAcquisition()
+
+    def limit(self, stamp, error, heading, healthy=True):
+        if self.active and self.gate.observe(dict(
+                stamp_s=stamp, tracking_error_m=error, heading_error_rad=heading,
+                enabled=True, input_ready=healthy, healthy=healthy,
+                localization_recovery=not healthy)):
+            self.active = False
+        return .5 if self.active else math.inf
+
+
 class PaceProgress:
     """Increase only after two full clean route lengths, independent of lap telemetry."""
 

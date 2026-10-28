@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "preset": "13p26s_20261027",
+  "frozen": true,
+  "map_file": "map/track_1793133391664991889.yaml",
+  "path_file": "route/path.npz",
+  "speed_profile": "route/speed_profile.npz",
+  "initial_pose": [
+    1.3502437018279876,
+    0.8515602183080517,
+    -5.591441680837409
+  ],
+  "pace_m_s": 6.277766311765418,
+  "meters_per_encoder_unit": 0.059,
+  "recorded_route_laps": 3,
+  "best_unity_lap_s": 13.259699821472168,
+  "last_unity_lap_s": 13.263699531555176,
+  "collisions": 0,
+  "measured_peak_m_s": 6.3358329999999965,
+  "model_lap_s": 12.439433752219461,
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.19505708902054641,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 1.4760947622103648,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 2427,
+    "critical_footprints": [
+      {
+        "parameter": 35.78189569801007,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 33.362411995239185,
+        "body_offset": [
+          0.3504761904761905,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 8.65721512397708,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 25.896036506219648,
+        "body_offset": [
+          0.003809523809523818,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 18.977825293609143,
+        "body_offset": [
+          0.003809523809523818,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 13.344964798095672,
+        "body_offset": [
+          0.003809523809523818,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 11.171209908887453,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 11.341329856738533,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      }
+    ]
+  },
+  "source_recording": "diagnostics/full_speed_integrated_20261027T203439Z/parameterized_lat6_1793135209",
+  "source_plan": "diagnostics/full_speed_integrated_20261027T203439Z/run/parameterized_optimizer",
+  "raw_bag": "diagnostics/full_speed_integrated_20261027T203439Z/parameterized_trial_bag",
+  "docker_image": "penn-challenge",
+  "docker_image_id": "sha256:e1515dad4c5f79f9dbf175c2160024cf584cb36965cd0fe239b133fee9bb797d",
+  "git_head": "fde15908fcf41f23d0e7519d1682f4a04b5f73cf",
+  "code_origin": "Frozen installed Python modules used by the recorded trial; git HEAD does not include working-tree changes",
+  "python": "3.10.12",
+  "ros_distro": "humble",
+  "versions": {
+    "numpy": "1.22.2",
+    "scipy": "1.8.0",
+    "osqp": "1.1.3",
+    "casadi": "3.8.1",
+    "rclpy": "3.3.22",
+    "PyYAML": "5.4.1",
+    "python-socketio": "4.2.0",
+    "gevent": "21.12.0"
+  },
+  "replay_start": "Unity reset start of the SAME track, Autonomous selected; initial pose is from sensor-only map alignment",
+  "notes": [
+    "Velocity envelope reconstructed exactly from saved path and effective trial parameters; measured commands remain in evidence/evaluation.jsonl",
+    "Raw bags remain in diagnostics; no remapping or optimization is used during saved-profile replay",
+    "Archive .data.gz and .posegraph.gz preserve the SLAM graph but are not needed by scan-to-map replay"
+  ],
+  "track_id": "track_2"
+}

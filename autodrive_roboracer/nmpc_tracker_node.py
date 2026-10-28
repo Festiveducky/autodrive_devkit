@@ -40,6 +40,7 @@ from autodrive_roboracer.obstacle_evidence import novel_returns, ObstacleConfirm
 from autodrive_roboracer.coherent_state import propagate_map_pose
 from autodrive_roboracer.ros_timing import wall_timer
 from autodrive_roboracer.coast_stop import CoastPathStop
+from autodrive_roboracer.race_workflow import InitialPathCapture
 
 
 class NMPCTrackerNode(Node):
@@ -134,6 +135,7 @@ class NMPCTrackerNode(Node):
             continuous=bool(self.get_parameter('continuous_speed_control').value),
             throttle_fall_rate=float(self.get_parameter('speed_throttle_fall_rate').value))
         self.enabled = False
+        self.startup_capture = None
         self.fault = None
         self.generation = 0
         self.previous_command = np.zeros(2)
@@ -377,6 +379,7 @@ class NMPCTrackerNode(Node):
             self.stop_path.begin(physics_now, self.last_tracking_steering*self.config.steering_gain)
         self.stopping = self.stop_path.active
         self.enabled = False
+        self.startup_capture = None
         steer = normalized_steering(self.stop_path.delta, self.config) if self.stopping else 0.
         self.heartbeat_command = (0., steer) if self.stopping else None
         self.heartbeat_stamp = physics_now
@@ -413,10 +416,12 @@ class NMPCTrackerNode(Node):
                 response.message = (f'initial body clearance {clearance:.3f} m below '
                                     f'{required:.3f} m; reset/relocalize before arming')
                 return response
+            _, initial_error, initial_heading = self.route.project(rear, state[2])
         except (TransformException, ValueError) as exc:
             response.success, response.message = False, str(exc)
             return response
         self.enabled, self.fault, self.progress = True, None, None
+        self.startup_capture = InitialPathCapture(initial_error, initial_heading)
         self.stop_path.cancel()
         self.stopping = False
         self.heartbeat_command = None
@@ -726,10 +731,15 @@ class NMPCTrackerNode(Node):
                             self.last_solution = None
                             reason = obstacle
                     if self.enabled and not self.worker.busy and not obstacle:
+                        capture_limit = (math.inf if self.startup_capture is None else
+                                         self.startup_capture.limit(
+                                             physics_now, tracking_error, angle_error,
+                                             healthy=not self.recovering))
                         if self.backend == 'pure_pursuit':
                             point, heading, curvature, velocity = self.route.at(self.progress)
                             velocity = self.route.preview_speed(
                                 self.progress, state[3], self.speed_preview)
+                            velocity = min(velocity, capture_limit)
                             if self.recovering:
                                 # Preserve the existing command through a rejected
                                 # pose rather than resetting it to a noisy velocity
@@ -747,6 +757,7 @@ class NMPCTrackerNode(Node):
                                                          self.config.actuator_delay
                                                          + self.config.prediction_solve_time,
                                                          queued[:, 0])
+                            horizon[:, 3] = np.minimum(horizon[:, 3], capture_limit)
                         if self.backend == 'pure_pursuit':
                             self.worker.submit(state, self.previous_command, horizon,
                                                self.generation, queued,
@@ -823,6 +834,8 @@ class NMPCTrackerNode(Node):
                   'healthy': self.enabled and reason == 'tracking' and not self.recovering,
                   'stopping_on_path': self.stopping,
                   'localization_recovery': self.recovering,
+                  'startup_path_acquisition': bool(self.startup_capture
+                                                   and self.startup_capture.active),
                   'pose_uncertainty_radius_m': self.pose_uncertainty,
                   'motion_source': self.motion_source,
                   'tracking_backend': self.backend,

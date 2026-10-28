@@ -1,19 +1,75 @@
 """Generate a time-improving seed by smoothing steering variation along a corridor."""
 
+from dataclasses import replace
+
 import numpy as np
 import osqp
 from scipy import sparse
 
 from autodrive_roboracer.minimum_curvature import linearization, path_from_offsets
 from autodrive_roboracer.racing_reference import speed_profile
-from autodrive_roboracer.track_geometry import footprint_offsets, footprint_world, validate_path
+from autodrive_roboracer.track_geometry import (
+    PeriodicPath, footprint_offsets, footprint_world, validate_path,
+)
 from autodrive_roboracer.track_planning import arc_samples
+
+
+def profile_time(path, limits):
+    s, _, _, k, length = arc_samples(path, .04)
+    v = speed_profile(s, k, length, limits)
+    return float(np.sum(2*np.diff(np.r_[s, length])/(v+np.roll(v, -1))))
+
+
+def optimize_parameterization(grid, corridor, config, limits, initial, cycles=2,
+                              smoothing_iterations=8):
+    """Redistribute the interpolation knots using the actual racing-line chords.
+
+    Fixed centerline knots can introduce steering-rate artifacts after offsets
+    change the distances between nodes. Each outer step freezes a new basis;
+    existing analytic spline Jacobians remain exact within its smoothing QPs.
+    Node positions, corridor rays and bounds are preserved during redistribution.
+    """
+    alpha = np.array(initial, copy=True)
+    path = path_from_offsets(corridor, alpha)
+    seconds = profile_time(path, limits)
+    if not validate_path(grid, path, config)['valid']:
+        raise ValueError('parameterization requires a validated source path')
+    history = []
+    for cycle in range(cycles):
+        chords = PeriodicPath(path.points).knots
+        chords *= corridor.reference.period/chords[-1]
+        candidates = []
+        for blend in (1., .75, .5, .25, .125, .0625):
+            knots = corridor.reference.knots+blend*(chords-corridor.reference.knots)
+            candidate_corridor = replace(corridor, reference=PeriodicPath(
+                corridor.reference.points, knots))
+            candidate = path_from_offsets(candidate_corridor, alpha)
+            if not validate_path(grid, candidate, config)['valid']:
+                continue
+            candidate_time = profile_time(candidate, limits)
+            if candidate_time < seconds-1e-5:
+                candidates.append((candidate_time, blend, candidate_corridor, candidate))
+        if not candidates:
+            break
+        before = seconds
+        seconds, blend, corridor, path = min(candidates, key=lambda item: item[0])
+        event = dict(cycle=cycle, blend=blend, before_s=before, redistributed_s=seconds)
+        for power in (2., 4.):
+            alpha, steps = smooth_steering_seed(
+                grid, corridor, config, limits, alpha, iterations=smoothing_iterations,
+                power=power)
+            event['quadratic' if power == 2. else 'quartic'] = steps
+        path = path_from_offsets(corridor, alpha)
+        seconds = profile_time(path, limits)
+        event['after_s'] = seconds
+        history.append(event)
+    return path, alpha, corridor, history
 
 
 def smooth_steering_seed(grid, corridor, config, limits, initial, iterations=12, power=2.):
     """Keep only dense-safe steps that reduce actual periodic envelope lap time.
 
-    Minimize integral (d(delta)/ds)^2 ds, where delta=atan(L*kappa).
+    Minimize integral |d(delta)/ds|^power ds, where delta=atan(L*kappa).
     This suppresses expensive steering reversals without treating a named part of
     a track specially. Smoothing alone is not the acceptance objective: lap time is.
     """
@@ -27,11 +83,7 @@ def smooth_steering_seed(grid, corridor, config, limits, initial, iterations=12,
 
     def assess(value):
         path = path_from_offsets(corridor, value)
-        validation = validate_path(grid, path, config)
-        s, _, _, k, length = arc_samples(path, .04)
-        v = speed_profile(s, k, length, limits)
-        seconds = float(np.sum(2*np.diff(np.r_[s, length])/(v+np.roll(v, -1))))
-        return path, validation, seconds
+        return path, validate_path(grid, path, config), profile_time(path, limits)
 
     path, validation, seconds = assess(alpha)
     if not validation['valid']:
@@ -90,7 +142,7 @@ def smooth_steering_seed(grid, corridor, config, limits, initial, iterations=12,
         solver = osqp.OSQP()
         solver.setup(P=sparse.csc_matrix(h/scale), q=g/scale, A=matrix, l=lo, u=hi,
                      eps_abs=1e-6, eps_rel=1e-6, max_iter=10000, verbose=False,
-                     polishing=True)
+                     polishing=True, adaptive_rho_interval=50)
         result = solver.solve(raise_error=False)
         if (result.info.status_val not in (1, 2) or result.x is None
                 or np.shape(result.x) != (n,) or not np.isfinite(result.x).all()):

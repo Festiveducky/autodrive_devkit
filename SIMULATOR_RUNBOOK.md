@@ -1,6 +1,124 @@
 # Simulator and diagnostics runbook
 
+## Simple launcher and saved bests (2026-10-27)
+
+From the repository root on Windows:
+
+```powershell
+python autodrive_devkit/racing_gui.py
+```
+
+Standard-library Tkinter; no host ROS installation. Requires Docker Desktop and
+existing `penn-challenge` image. Starts Docker/task container, builds the package,
+sources ROS and starts the bridge. First-time mapping setup downloads the pinned,
+checksum-verified SLAM source and builds the documented raster-edge fix. Missing
+ROS/numerical dependencies are installed inside the task container; first setup
+needs internet and may take several minutes. Existing-container setup/build is
+verified; a full clean-container network installation has not been repeated.
+
+- **Map and race**: choose a unique track name; reset Unity, select Autonomous,
+  click the button, and press Connect when the bridge listens. Mapping, stationary
+  save/planning, then **three racing laps by default**, with no reset between phases.
+  Full grip/acceleration/steering-limited pace is selected before racing; off-line
+  path acquisition stays slow until aligned.
+- **Run saved**: select the same Unity track and matching record, reset to its
+  original start, select Autonomous, click Run saved, then Connect. Three laps;
+  no remapping or path optimization.
+- **Stop**: path-following coast, then shutdown of owned processes. Closing during
+  a run requests Stop; close again after shutdown. Refresh reloads saved records.
+
+Track labels are user-selected identities, not automatic track recognition. Use a
+**new name when changing tracks**. `track_2` is the current bridge/raised-area track;
+`track_1` is the earlier short track. Saved replay assumes the original reset pose.
+
+| Track | Preset | Recorded Unity best | Provenance |
+|---|---|---:|---|
+| track_2 | `13p26s_20261027` | **13.2596998215 s** | Exact executed driving runtime; three route circuits, zero collisions |
+| track_1 | `track1_7p3007_historical` | 7.3007001877 s | Historical fastest map/path/settings; current compatibility runtime |
+| track_1 | `track1_7p4266_stable` | 7.4266 s | Later stable conversion; historical eight crossings, zero collisions |
+
+The short-track original executable was not archived. Its fastest run used evolving
+encoder calibration; current compatibility replay is not newly live validated and
+cannot promise the old time. Its envelope includes the newer steering-rate gate.
+The 13.2597 record retains the actual executed runtime and dependency-version
+manifest. `controller.yaml` contains effective settings; runtime/config may contain
+old defaults that those settings override.
+
+Console equivalents, with the same automatic setup:
+
+```powershell
+python autodrive_devkit/racing_gui.py --cli list
+python autodrive_devkit/racing_gui.py --cli map --track new_track --laps 3
+python autodrive_devkit/racing_gui.py --cli run --preset 13p26s_20261027 --laps 3
+python autodrive_devkit/racing_gui.py --cli stop
+```
+
+No separate bridge terminal or manual sourcing. Keep Unity active at normal speed.
+Another controller must be stopped before starting: ownership is exclusive and
+unrelated launches are never killed. See the GUI log for build errors/output paths.
+Archives are in `saved_profiles/`, outside ignored diagnostics. Keep those curated
+archives when moving machines. Raw bags remain optional ignored diagnostics.
+
+**Autosave:** fresh completed runs compare clean new lap candidates with the best
+for the selected track. The first finish crossing is skipped because it can include
+mapping/planning. Subsequent paired lap counts/durations/collision counts/reset
+epochs/simulation stamps come from one bridge packet on
+`/autodrive/roboracer_1/lap_state`, avoiding cross-topic delivery order. Faults,
+recovery, acquisition, pace changes, resets, collisions and inconsistent crossing
+times invalidate a lap. Inherited Unity best-time values are never used. Only a
+normally finished run is promoted. Tiny candidate metadata is written while moving;
+map/image/compressed graph/path/velocities/settings/runtime/evidence are copied
+**after stopping** to a staged, validated and checksummed folder, then renamed.
+Old records remain intact. `diagnostics/launcher_map_*/best_candidate.json` records
+the candidate; `autosave_result.json` explains saving, skipping or any archive error.
+Generic replay also requires exact reconstructed/stored velocity-array equality.
+
+Verified: hidden native Windows Tk construction/selection/defaults; console listing;
+**303 automated tests passed**, plus changed-file lint, installed ROS constructor,
+archive replay checksum checks and the launcher's Docker/build preparation. New live GUI/autosave acceptance
+and historical-track compatibility replay remain pending; retained 13.2597 driving
+evidence belongs to the original trial. No driving was started for GUI checks.
+
+
 Last updated: 2026-10-27. This is the reproducible testing reference for future sessions.
+
+## Current single-command operation: map, optimize, drive at full profile
+
+The default `pace_mode=full` maps conservatively, stops to save/validate the map
+and calculate the route once, then sets the complete track-dependent speed
+envelope while the racing controller is disabled and enables racing. No lap-based
+pace ramp or reset between phases is required. Acceleration remains bounded;
+"full" selects the complete profile, not an instantaneous speed jump. An aligned
+car accelerates immediately. If the stopped pose is more than 0.10 m off the line
+or 0.12 rad misaligned, an initial 0.5 m/s capture cap releases after 0.75 physical
+seconds of measured alignment. Capture is not repeated on every lap.
+
+Verified container/build/overlay setup is required as documented below. From
+PowerShell, with Unity in Autonomous and no other driving stack running:
+
+```powershell
+docker exec -it roboracer-feature1-live bash /home/autodrive_devkit/src/autodrive_devkit/scripts/run_map_and_race.sh meters_per_encoder_unit:=0.059
+```
+
+Press Unity Connect when the bridge is listening if it does not reconnect itself.
+The normal default `race_laps=0` keeps full-speed driving active until stopped.
+For a bounded end-to-end test, append `race_laps:=3`. Historical progression is
+still available with `pace_mode:=progressive`; that mode increases the cap every
+two clean laps and stops after validation at its effective ceiling.
+
+The explicit 0.059 encoder conversion above is the vehicle prior used in the live
+tests, not a newly learned calibration or a track coordinate. Omitting the option
+still restores the older calibration file. Do not silently mix those experiments.
+The retained combined vehicle settings are acceleration 2.0 m/s^2 and preview
+0.12 s; braking 1.5 m/s^2, grip and clearance settings are unchanged. Three saved-map
+circuits recorded best/last Unity times 14.0571/14.0611 s, zero collisions, before
+this final orchestration change. See RACING_PROGRESS.md for fresh end-to-end evidence.
+
+The optimizer uses quadratic/quartic steering-variation seeds, followed by the
+lap-time SQP. Every accepted seed must improve the actual periodic speed-envelope
+time and pass dense nonlinear footprint/steering validation. Planning and tracking
+now use consistent steering-rate budgets and configured vehicle maximum speed.
+No track-specific section IDs, coordinates or velocity overrides are used.
 
 **Latest localization fix:** weak-axis search now grows with unobserved travel,
 capped at 1.5 m; ordinary local ICP bounds and lateral/yaw correction gates remain

@@ -42,6 +42,7 @@ def main():
         vehicle = PlanningConfig(**json.loads(str(d['validation_config'])))
     baseline = load_validated_path(source/'path.npz', grid, vehicle)
     with np.load(source/'corridor.npz', allow_pickle=False) as d:
+        corridor_data = {key: d[key].copy() for key in d.files}
         if (str(d['map_sha256']) != grid.source_hash or int(d['schema_version']) != 1
                 or str(d['frame']) != 'map'):
             raise ValueError('corridor map/schema mismatch')
@@ -68,7 +69,13 @@ def main():
                         map_sha256=grid.source_hash, validation_config=json.dumps(asdict(vehicle)),
                         control_points=line.points, spline_knots=line.knots, offsets=alpha,
                         s=s, xy=points, heading=heading, curvature=curvature)
-    (root/'corridor.npz').write_bytes((source/'corridor.npz').read_bytes())
+    corridor_data['reference_knots'] = np.array(report['reference_knots'])
+    np.savez_compressed(root/'corridor.npz', **corridor_data)
+    _, (speed_s, speed_xy, _, speed_k, speed_v, speed_length) = timed_path(line, limits)
+    np.savez_compressed(root/'speed_profile.npz', schema_version=1, frame='map',
+                        map_sha256=grid.source_hash, s=speed_s, xy=speed_xy,
+                        curvature=speed_k, velocity=speed_v, length=speed_length,
+                        limits=json.dumps(asdict(limits)))
     np.savetxt(root/'path.csv', np.column_stack((s, points, heading, curvature)), delimiter=',',
                header='s_m,x_m,y_m,heading_rad,curvature_per_m', comments='')
     report.update(path_length_m=length, configuration=asdict(vehicle),

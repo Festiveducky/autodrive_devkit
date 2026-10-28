@@ -1,0 +1,44 @@
+# Experimental measured-yaw feedback; unchanged speed envelope and body margins.
+# Shorter lookahead strengthens tracking correction; gain is not tire identification.
+nmpc_tracker:
+  ros__parameters:
+    acceleration: 0.6
+    actuator_delay: 0.065
+    blend_speed: 1.0
+    clearance_slack_max: 0.08
+    coast_deceleration: 0.25
+    dt: 0.1
+    friction: 3.0
+    front_stiffness: 40.0
+    geometric_curvature_feedforward: true
+    grip_fraction: 0.8
+    horizon: 15
+    inertia: 0.06
+    lateral_acceleration: 20.0
+    lf: 0.165
+    lr: 0.165
+    mass: 3.5
+    maximum_map_prediction_age: 0.9
+    maximum_speed: 12.0
+    maximum_throttle: 0.6
+    maximum_tracking_error: 0.65
+    model_mode: kinematic
+    pace: 4.0
+    prediction_solve_time: 0.03
+    rear_stiffness: 40.0
+    sensor_timeout: 0.3
+    solve_deadline: 0.08
+    speed_time_constant: 0.4
+    state_source: map_pose
+    steering_change_weight: 100.0
+    steering_feedback_gain: 0.97
+    steering_gain: 0.5074420667772668
+    steering_limit: 0.35
+    steering_rate: 1.0
+    steering_time_constant: 0.03
+    throttle_rise_rate: 0.035
+    tracking_backend: pure_pursuit
+    use_sim_time: true
+    geometric_yaw_feedback_gain: 0.7
+    speed_reference_preview: 0.0
+    geometric_speed_lookahead: 0.2

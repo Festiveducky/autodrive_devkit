@@ -124,7 +124,7 @@ def optimize_line(grid, corridor, config):
             solver.setup(P=sparse.csc_matrix(h/objective_scale), q=g/objective_scale,
                          A=matrix, l=lo, u=hi,
                          eps_abs=1e-6, eps_rel=1e-6, max_iter=20000,
-                         verbose=False, polishing=True)
+                         verbose=False, polishing=True, adaptive_rho_interval=50)
             solution = solver.solve(raise_error=False)
         except Exception as exc:
             history.append({'iteration': iteration, 'status': f'solver exception: {exc}'})

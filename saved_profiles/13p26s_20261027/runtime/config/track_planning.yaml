@@ -1,0 +1,14 @@
+# Body origin is the rear axle. No speed/friction assumptions are embedded in this path.
+sample_spacing: 0.15
+smoothing: 0.035
+body_front: 0.40
+body_rear: 0.12
+body_half_width: 0.14
+safety_margin: 0.06
+localization_margin: 0.10
+wheelbase: 0.33
+max_steering_angle: 0.52
+validation_spacing: 0.02
+footprint_spacing: 0.025
+max_iterations: 25
+trust_region: 0.08

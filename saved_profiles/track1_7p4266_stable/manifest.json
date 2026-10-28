@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "preset": "track1_7p4266_stable",
+  "track_id": "track_1",
+  "frozen": true,
+  "map_file": "map/track_1792899689150760724.yaml",
+  "path_file": "route/path.npz",
+  "speed_profile": "route/speed_profile.npz",
+  "initial_pose": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "pace_m_s": 5.5,
+  "meters_per_encoder_unit": 0.060904365472696495,
+  "best_unity_lap_s": 7.426599979400635,
+  "collisions": 0,
+  "source_recording": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/pace_steering_timestamp_20261026T121507Z",
+  "notes": [
+    "Historical observed time, not a newly validated replay on the current runtime.",
+    "Original map, path and controller configuration retained. Current compatibility runtime is frozen because the original executable source was not archived.",
+    "Later stable frontend conversion retained at 0.060904365472696495 m/unit; historical run had eight crossings and zero collisions.",
+    "Velocity envelope regenerated using the compatibility runtime; old runs did not include the newer steering-rate envelope."
+  ],
+  "code_origin": "Python runtime frozen when this archive was created"
+}

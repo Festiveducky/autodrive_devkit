@@ -1,0 +1,22 @@
+race_driver:
+  ros__parameters:
+    acceleration: 0.6
+    coast_deceleration: 0.25
+    enabled: false
+    feedforward: 0.04
+    feedforward_offset: 0.008
+    ki: 0.08
+    kp: 0.06
+    latency: 0.35
+    lateral_acceleration: 0.5
+    max_steering_angle: 0.52
+    max_throttle: 0.3
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T011746_337911Z/mapping
+    require_slam: true
+    speed_filter_time_constant: 0.15
+    stop_margin: 0.45
+    target_speed: 1.5
+    throttle_rise_rate: 0.035
+    use_sim_time: true
+    wall_clearance: 0.25
+    wheelbase: 0.33

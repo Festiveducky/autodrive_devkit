@@ -200,3 +200,20 @@ def test_capture_loses_its_interval_on_bad_pose_or_localization_recovery():
     assert not capture.observe(acquisition_status(.8))
     assert not capture.observe(acquisition_status(1., input_ready=False))
     assert capture.since is None
+
+
+def test_full_speed_start_does_not_delay_an_already_aligned_car():
+    from autodrive_roboracer.race_workflow import InitialPathCapture
+    capture = InitialPathCapture(.02, .03)
+    assert not capture.active
+    assert math.isinf(capture.limit(1., .02, .03))
+
+
+def test_off_line_start_only_releases_full_profile_after_sustained_alignment():
+    from autodrive_roboracer.race_workflow import InitialPathCapture
+    capture = InitialPathCapture(.4, .2)
+    assert capture.limit(0., .4, .2) == .5
+    for t in np.arange(.1, .9, .1):
+        assert capture.limit(float(t), .02, .02) == .5
+    assert math.isinf(capture.limit(.9, .02, .02))
+    assert not capture.active

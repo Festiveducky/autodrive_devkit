@@ -3,6 +3,7 @@
 import base64
 import gzip
 import importlib.util
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -45,8 +46,11 @@ class HeadlessBridgeTests(unittest.TestCase):
         mocks = {name: Mock() for name in names}
         safety = Mock()
         safety.snapshot.return_value = {'throttle': 0., 'steering': 0.}
+        lap_publisher = Mock()
         with patch.multiple(module, autodrive=module.AutoDRIVE(), autodrive_bridge=node,
                             command_safety=safety, transform_broadcaster=Mock(),
+                            publishers={'pub_lap_state': lap_publisher},
+                            sensor_stamp=lambda: module.Time(sec=1),
                             sio=Mock(), create=True, **mocks), \
                 patch.object(module.Image, 'open') as image:
             module.bridge('test', data)
@@ -56,6 +60,10 @@ class HeadlessBridgeTests(unittest.TestCase):
             mocks['publish_imu_data'].assert_called_once()
             safety.snapshot.assert_called_once()
             module.sio.emit.assert_called_once()
+            telemetry = json.loads(lap_publisher.publish.call_args.args[0].data)
+            self.assertEqual(telemetry['lap_count'], 0)
+            self.assertEqual(telemetry['collision_count'], 0)
+            self.assertEqual(telemetry['stamp_s'], 1.)
 
     def test_visual_tf_can_be_disabled_without_world_tf(self):
         from autodrive_roboracer import autodrive_bridge as module

@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import signal
 import time
+from dataclasses import replace
 
 import rclpy
 from rclpy.node import Node
@@ -14,11 +15,12 @@ from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32, String
-from std_srvs.srv import SetBool
+from std_srvs.srv import SetBool, Trigger
 
 from autodrive_roboracer.gap_controller import ControllerConfig
-from autodrive_roboracer.mapping_gap import compute_mapping_command
+from autodrive_roboracer.mapping_gap import compute_mapping_command, arc_clearance
 from autodrive_roboracer.mapping_controller import SpeedConfig, SpeedController, conservative_scan
+from autodrive_roboracer.track_geometry import PlanningConfig
 
 
 class MappingControllerNode(Node):
@@ -28,6 +30,7 @@ class MappingControllerNode(Node):
         super().__init__('mapping_controller')
         for key, value in {'enabled': False, 'require_slam': True,
                            'wall_clearance': 0.25,
+                           'handoff_body_margin': .08,
                            'output_dir': str(Path.home() / 'roboracer_mapping')}.items():
             self.declare_parameter(key, value)
         defaults = SpeedConfig()
@@ -36,10 +39,21 @@ class MappingControllerNode(Node):
         self.speed_loop = SpeedController(SpeedConfig(**{
             key: float(self.get_parameter(key).value) for key in vars(defaults)}))
         self.enabled = bool(self.get_parameter('enabled').value)
+        self.finishing = False
+        self.handoff_preparing = False
+        self.handoff_steering = None
+        self.handoff_steering_time = -math.inf
+        self.normal_speed_config = self.speed_loop.config
         self.require_slam = bool(self.get_parameter('require_slam').value)
         self.steering_config = ControllerConfig(
             clearance=float(self.get_parameter('wall_clearance').value),
             min_lookahead=.45, max_lookahead=1.0)
+        vehicle = PlanningConfig()
+        margin = float(self.get_parameter('handoff_body_margin').value)
+        if not math.isfinite(margin) or margin < vehicle.safety_margin:
+            raise ValueError('handoff margin must preserve physical body safety')
+        self.handoff_steering_config = replace(
+            self.steering_config, clearance=vehicle.body_half_width+margin)
         self.scan = self.odom = None
         self.filtered_speed = None
         self.scan_time = self.odom_time = self.health_time = -math.inf
@@ -65,6 +79,10 @@ class MappingControllerNode(Node):
         self.create_subscription(String, '/local_odometry/status', self.on_health, 1)
         self.create_subscription(String, '/mapping_session/status', self.on_map_health, 1)
         self.create_service(SetBool, '/mapping_controller/enable', self.enable)
+        self.create_service(Trigger, '/mapping_controller/finish', self.finish)
+        self.create_service(Trigger, '/mapping_controller/prepare_handoff', self.prepare_handoff)
+        self.create_subscription(Float32, '/mapping_controller/handoff_steering',
+                                 self.on_handoff_steering, 1)
         self.create_service(SetBool, '/mapping_controller/require_slam', self.require_map)
         self.create_timer(0.05, self.tick)
 
@@ -98,6 +116,9 @@ class MappingControllerNode(Node):
 
     def enable(self, request, response):
         self.enabled = request.data
+        self.finishing = False
+        self.handoff_preparing = False
+        self.speed_loop.config = self.normal_speed_config
         self.speed_loop.reset()
         if not self.enabled:
             self.disabled_at = time.monotonic()
@@ -112,6 +133,30 @@ class MappingControllerNode(Node):
             self.map_health_time = time.monotonic()
         except (ValueError, TypeError):
             self.map_health = {}
+
+    def finish(self, request, response):
+        """Latch zero throttle while retaining fresh reactive steering to rest."""
+        self.finishing = True
+        self.coast_steering = self.last_steering
+        self.speed_loop.reset()
+        self.publish(0., self.last_steering)
+        response.success, response.message = True, 'mapping complete; steering while coasting to rest'
+        return response
+
+    def prepare_handoff(self, request, response):
+        self.handoff_preparing = True
+        self.finishing = False
+        self.handoff_steering = None
+        self.handoff_steering_time = -math.inf
+        self.speed_loop.config = replace(self.normal_speed_config, target_speed=.35)
+        self.speed_loop.reset(self.filtered_speed or 0.)
+        response.success, response.message = True, 'positioning for a clear stop at 0.35 m/s'
+        return response
+
+    def on_handoff_steering(self, message):
+        value = float(message.data)
+        self.handoff_steering = value if math.isfinite(value) and abs(value) <= 1 else None
+        self.handoff_steering_time = time.monotonic()
 
     def require_map(self, request, response):
         """Allow enabling map checks while moving; disabling requires a stopped driver."""
@@ -152,6 +197,18 @@ class MappingControllerNode(Node):
         if healthy:
             command = compute_mapping_command(
                 self.scan, self.steering_config, self.previous_angle)
+            if self.handoff_preparing and not self.finishing and abs(speed) <= .45:
+                if self.handoff_steering is None or now-self.handoff_steering_time > .3:
+                    command.reason = 'waiting for fresh parking steering'
+                else:
+                    distance = arc_clearance(self.scan, self.handoff_steering,
+                                             self.handoff_steering_config, horizon=1.2)
+                    if distance <= .55:
+                        command.reason = 'parking arc blocked by LiDAR'
+                    else:
+                        command.steering = self.handoff_steering
+                        command.path_clearance = distance
+                        command.reason = 'driving'
             self.previous_angle = command.target_angle
             steering = command.steering
             clearance = command.path_clearance
@@ -171,6 +228,13 @@ class MappingControllerNode(Node):
             self.speed_loop.reset(speed if self.enabled else 0.0)
             if self.enabled:
                 self.speed_loop.previous_throttle = previous_throttle
+        if self.finishing:
+            throttle = reference = 0.
+            self.speed_loop.reset()
+            if healthy:
+                if self.handoff_preparing:
+                    steering = self.coast_steering
+                reason = 'mapping complete; coasting to rest'
         self.last_steering = steering
         self.publish(throttle, steering)
         record = {'stamp_s': self.get_clock().now().nanoseconds / 1e9,
@@ -179,6 +243,7 @@ class MappingControllerNode(Node):
                   'raw_speed_m_s': None if self.odom is None else self.odom.twist.twist.linear.x,
                   'throttle': throttle, 'steering': steering}
         record['clearance_m'] = clearance
+        record['handoff_preparing'] = self.handoff_preparing
         text = json.dumps(record, allow_nan=False)
         self.status_pub.publish(String(data=text))
         self.log.write(text + '\n')

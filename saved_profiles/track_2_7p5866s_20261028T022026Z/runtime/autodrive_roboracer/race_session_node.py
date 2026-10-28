@@ -53,8 +53,13 @@ class RaceSession(Node):
         self.root = Path(self.options['output_dir']).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=False)
         racing = yaml.safe_load(Path(self.options['racing_config']).read_text())
-        racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
-            'path_generator']
+        # Mapping selects a new strategy. Saved replay configs are keyed by
+        # the launched node name and must retain their archived strategy.
+        if 'nmpc_tracker' in racing:
+            racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
+                'path_generator']
+        elif 'race_driver' not in racing or 'ros__parameters' not in racing['race_driver']:
+            raise ValueError('controller config must contain nmpc_tracker or race_driver parameters')
         effective = self.root/'selected_controller.yaml'
         effective.write_text(yaml.safe_dump(racing))
         self.options['racing_config'] = str(effective)

@@ -41,6 +41,49 @@ def coasting_handoff(grid, pose, speed, steering, vehicle, deceleration=.25, lat
                 stopping_distance_m=distance)
 
 
+def planning_stop_status(speed, control, velocity_fresh, control_fresh):
+    """Authorize stationary offline work, not subsequent vehicle motion.
+
+    Route validation and tracker arming enforce clearance separately. A stopped
+    exploration pose need not already satisfy the reference line's margins.
+    """
+    if not velocity_fresh or not math.isfinite(speed):
+        return dict(valid=False, reason='waiting for fresh measured velocity')
+    if abs(speed) >= .1:
+        return dict(valid=False, reason='waiting for car to stop')
+    if not control_fresh or control is None:
+        return dict(valid=False, reason='waiting for fresh mapping command')
+    throttle = control.get('throttle')
+    if throttle is None or not math.isfinite(throttle) or abs(throttle) > 1e-6:
+        return dict(valid=False, reason='waiting for zero throttle')
+    return dict(valid=True, reason='stationary with zero throttle')
+
+
+class MappingLapCounter:
+    """First fresh relative crossing; simulator coordinates never enter planning."""
+
+    def __init__(self, packet):
+        self.epoch = packet['epoch']
+        self.count = int(packet['lap_count'])
+        self.stamp = float(packet['stamp_s'])
+        self.complete = False
+
+    def observe(self, packet, distance):
+        if self.complete:
+            return True
+        if packet is None or float(packet['stamp_s']) <= self.stamp:
+            return False
+        self.stamp = float(packet['stamp_s'])
+        count = int(packet['lap_count'])
+        if packet['epoch'] != self.epoch or count < self.count:
+            raise RuntimeError('simulator reset during mapping; restart from the track start')
+        if count > self.count:
+            self.count = count
+            # Ignore a start-line crossing before leaving the starting region.
+            self.complete = distance > 6.
+        return self.complete
+
+
 class LoopClosure:
     """Require departure, travel, return position and heading, not a timer or track ID."""
 

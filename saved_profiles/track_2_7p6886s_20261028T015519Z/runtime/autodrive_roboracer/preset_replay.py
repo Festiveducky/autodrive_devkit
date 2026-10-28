@@ -135,7 +135,8 @@ def validate_envelope(root, manifest):
         maximum=manifest['pace_m_s'], friction=values['friction'],
         grip_fraction=values['grip_fraction'], lateral_acceleration=values['lateral_acceleration'],
         acceleration=values['acceleration'], deceleration=values['coast_deceleration'],
-        steering_rate=values['steering_rate'], wheelbase=values['lf']+values['lr']))
+        steering_rate=values['steering_rate'], wheelbase=values['lf']+values['lr'],
+        strategy=values.get('speed_profile_strategy', 'original')))
     with np.load(root/manifest['speed_profile']) as saved:
         if not (np.array_equal(reference.s, saved['s'])
                 and np.array_equal(reference.velocity, saved['velocity'])):

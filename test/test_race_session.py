@@ -24,8 +24,14 @@ def session(directory):
                         path_generator='original')
     fake.get_node_names.return_value = []
     fake.values = {'collisions': 0, 'mapping': {'save_status': 'saved draft: /tmp/fresh_map'},
+                   'mapping_control': dict(throttle=0., speed_m_s=0., healthy=True),
+                   'lap_state': dict(stamp_s=10., epoch=0, lap_count=5),
                    'filtered_odometry': {'pose': [0., 0., 0.]}}
     fake.receipts = {}
+    fake.best_lap.observe.return_value = None
+    fake.speed = 0.
+    fake.mapping_stopped.side_effect = lambda: RaceSession.mapping_stopped(fake)
+    fake.prepare_mapping_stop.side_effect = lambda: fake.call('/mapping_controller/finish', None, None)
     fake.pose.return_value = [3., -2., .7]
     fake.children = {}
     order = []
@@ -161,18 +167,32 @@ def test_invalid_vehicle_conversion_is_rejected_before_startup(tmp_path, convers
     assert order == []
 
 
-def test_lap_return_is_latched_until_a_clear_coasting_location(tmp_path):
+def test_lap_return_cuts_throttle_and_plans_despite_low_stationary_clearance(tmp_path):
     cls, fake, order = session(tmp_path)
     fake.values['mapping']['tracking_valid'] = True
     observe = MagicMock(side_effect=[False, True, False])
     loop = SimpleNamespace(distance=25., clockwise=False, points=[], observe=observe)
-    fake.handoff_ready.side_effect = [False, True]
+    fake.handoff_ready.return_value = False
+    fake.speed = 0.
+
+    def call(service, *args):
+        if service == '/mapping_controller/finish':
+            order.append(('throttle cut',))
+        return SimpleNamespace(results=[SimpleNamespace(successful=True)])
+
+    fake.call.side_effect = call
 
     def wait(predicate, *args):
         if getattr(predicate, '__name__', '') == 'returned':
+            assert predicate()
+            assert fake.handoff_ready.call_count == 0
+        elif len(args) > 1 and args[1].startswith('car did not stop with zero throttle'):
+            assert ('throttle cut',) in order
+            fake.speed = .3
             assert not predicate()
-            assert predicate()  # Return need not occur again at the better stop location.
-            order.append(('coasting location accepted',))
+            fake.speed = 0.
+            assert predicate()
+            order.append(('stationary zero throttle accepted',))
 
     fake.wait.side_effect = wait
     with patch('autodrive_roboracer.race_session_node.LoopClosure', return_value=loop), \
@@ -181,8 +201,31 @@ def test_lap_return_is_latched_until_a_clear_coasting_location(tmp_path):
                   return_value='/tmp'), \
             patch('autodrive_roboracer.race_session_node.subprocess.run'):
         cls.run(fake)
-    assert fake.handoff_ready.call_count == 2
-    assert order.index(('coasting location accepted',)) < order.index(('stop', 'driver'))
+    assert fake.handoff_ready.call_count == 1  # Diagnostic only, after standstill.
+    assert order.index(('throttle cut',)) < order.index(('stationary zero throttle accepted',))
+    assert order.index(('stationary zero throttle accepted',)) < order.index(('stop', 'driver'))
+
+
+def test_first_new_lap_ends_mapping_even_when_odometry_return_never_matches(tmp_path):
+    cls, fake, _ = session(tmp_path)
+    loop = SimpleNamespace(distance=35., clockwise=False, points=[], observe=lambda p: False)
+
+    def wait(predicate, *args):
+        if getattr(predicate, '__name__', '') == 'returned':
+            assert not predicate()  # Existing count 5 is inherited, not a new lap.
+            fake.values['lap_state'] = dict(stamp_s=20., epoch=0, lap_count=6)
+            assert predicate()
+            assert fake.handoff_ready.call_count == 0
+
+    fake.wait.side_effect = wait
+    with patch('autodrive_roboracer.race_session_node.LoopClosure', return_value=loop), \
+            patch('autodrive_roboracer.race_session_node.generate'), \
+            patch('autodrive_roboracer.race_session_node.get_package_prefix', return_value='/tmp'), \
+            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+        cls.run(fake)
+    assert any(c.args[0] == '/mapping_controller/finish' for c in fake.call.call_args_list)
+    event = next(c for c in fake.record.call_args_list if c.args[0] == 'mapping_complete_waiting_for_coast')
+    assert event.kwargs['completion_source'] == 'lap_crossing'
 
 
 def test_refuses_an_existing_stack_before_spawning(tmp_path):
@@ -191,6 +234,35 @@ def test_refuses_an_existing_stack_before_spawning(tmp_path):
     with pytest.raises(RuntimeError, match='existing stack'):
         cls.run(fake)
     assert order == []
+
+
+def test_positioning_waits_for_clear_stop_then_cuts_throttle(tmp_path):
+    import time
+    cls, fake, _ = session(tmp_path)
+    fake.speed = .35
+    fake.map_receipt = time.monotonic()
+    fake.handoff_ready.side_effect = [False, True]
+
+    def wait(predicate, *args):
+        assert not predicate()
+        assert not any(c.args[0] == '/mapping_controller/finish' for c in fake.call.call_args_list)
+        assert predicate()
+
+    fake.wait.side_effect = wait
+    with patch('autodrive_roboracer.race_session_node.parking_steering', return_value=dict(steering=.5)):
+        cls.prepare_mapping_stop(fake)
+    assert [c.args[0] for c in fake.call.call_args_list] == [
+        '/mapping_controller/prepare_handoff', '/mapping_controller/finish']
+    assert fake.handoff_steering_pub.publish.call_count == 2
+
+
+def test_failed_positioning_always_cuts_throttle_without_racing(tmp_path):
+    cls, fake, _ = session(tmp_path)
+    fake.wait.side_effect = RuntimeError('no clear stopping position within handoff limits')
+    with pytest.raises(RuntimeError, match='no clear stopping position'):
+        cls.prepare_mapping_stop(fake)
+    assert fake.call.call_args.args[0] == '/mapping_controller/finish'
+    assert not any(c.args == ('/nmpc', True) for c in fake.enable.call_args_list)
 
 
 def test_full_mode_configures_full_profile_while_disabled_without_a_lap_ramp(tmp_path):

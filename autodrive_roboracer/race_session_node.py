@@ -24,11 +24,13 @@ import yaml
 
 from autodrive_roboracer.local_odometry import compose
 from autodrive_roboracer.race_workflow import (
-    LoopClosure, PaceProgress, PathAcquisition, coasting_handoff,
+    LoopClosure, MappingLapCounter, PaceProgress, PathAcquisition, coasting_handoff,
+    planning_stop_status,
 )
 from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap
 from autodrive_roboracer.track_planning import generate
 from autodrive_roboracer.race_records import CleanLapBest
+from autodrive_roboracer.mapping_handoff import rear_axle_pose, parking_steering, HandoffBudget
 
 
 class RaceSession(Node):
@@ -53,11 +55,22 @@ class RaceSession(Node):
         self.root = Path(self.options['output_dir']).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=False)
         racing = yaml.safe_load(Path(self.options['racing_config']).read_text())
-        racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
-            'path_generator']
+        # Mapping selects a new strategy. Saved replay configs are keyed by
+        # the launched node name and must retain their archived strategy.
+        if 'nmpc_tracker' in racing:
+            racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
+                'path_generator']
+        elif 'race_driver' not in racing or 'ros__parameters' not in racing['race_driver']:
+            raise ValueError('controller config must contain nmpc_tracker or race_driver parameters')
         effective = self.root/'selected_controller.yaml'
         effective.write_text(yaml.safe_dump(racing))
         self.options['racing_config'] = str(effective)
+        vehicle = PlanningConfig()
+        controller_values = next(iter(racing.values()))['ros__parameters']
+        slack = float(controller_values.get('clearance_slack_max', 0.))
+        if not 0 <= slack <= vehicle.localization_margin:
+            raise ValueError('clearance slack exceeds the localization allowance')
+        self.handoff_body_margin = vehicle.safety_margin+vehicle.localization_margin-slack
         self.events = (self.root/'session.jsonl').open('x')
         self.evaluation = (self.root/'evaluation.jsonl').open('x')
         self.started = time.monotonic()
@@ -77,6 +90,7 @@ class RaceSession(Node):
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, None, spin_thread=True)
         self.status_pub = self.create_publisher(String, '/race_session/status', 1)
+        self.handoff_steering_pub = self.create_publisher(Float32, '/mapping_controller/handoff_steering', 1)
         self.subscriptions_kept = []
         self.subscriptions_kept.append(self.create_subscription(
             OccupancyGrid, '/map', self.on_map,
@@ -146,16 +160,50 @@ class RaceSession(Node):
         self.map_receipt = time.monotonic()
 
     def handoff_ready(self):
+        """Swept-clearance diagnostic; offline planning only requires standstill."""
         if (time.monotonic()-self.map_receipt > 2. or not self.fresh('mapping_control')
                 or not self.values['mapping_control'].get('healthy', False)):
             return False
         control = self.values['mapping_control']
         result = coasting_handoff(
-            self.handoff_grid, self.pose(), max(0., self.speed, control['speed_m_s']),
+            self.handoff_grid, rear_axle_pose(self.pose(), PlanningConfig()),
+            max(0., self.speed, control['speed_m_s']),
             control['steering'], PlanningConfig(),
             deceleration=self.mapping_limits['coast_deceleration'],
             latency=self.mapping_limits['latency'])
         self.values['handoff'] = result
+        return result['valid']
+
+    def prepare_mapping_stop(self):
+        """Position locally after one circuit; never drive another mapping lap."""
+        self.call('/mapping_controller/prepare_handoff', Trigger, Trigger.Request())
+        budget = HandoffBudget(time.monotonic())
+        self.record('positioning_for_handoff', maximum_distance_m=3., maximum_seconds=15.,
+                    target_speed_m_s=.35)
+
+        def ready_to_coast():
+            budget.observe(time.monotonic(), self.speed if self.fresh('velocity') else 0.)
+            if (not self.fresh('velocity') or time.monotonic()-self.map_receipt > 2.
+                    or not self.fresh('mapping_control')):
+                return False
+            proposal = parking_steering(self.handoff_grid, self.pose(), PlanningConfig())
+            if proposal is not None:
+                self.handoff_steering_pub.publish(Float32(data=proposal['steering']))
+            return (proposal is not None and abs(self.speed) <= .4
+                    and self.handoff_ready())
+
+        try:
+            self.wait(ready_to_coast, 16., 'no clear stopping position within handoff limits', .3)
+            self.record('clear_stop_selected', positioning_distance_m=budget.distance,
+                        footprint=self.values.get('handoff'))
+        finally:
+            self.call('/mapping_controller/finish', Trigger, Trigger.Request())
+
+    def mapping_stopped(self):
+        result = planning_stop_status(
+            self.speed, self.values.get('mapping_control'),
+            self.fresh('velocity'), self.fresh('mapping_control'))
+        self.values['planning_stop'] = result
         return result['valid']
 
     def record(self, phase, **evidence):
@@ -296,37 +344,48 @@ class RaceSession(Node):
                    self.share/'config/mapping_controller.yaml',
                    dict(common, enabled=False, require_slam=True,
                         target_speed=self.options['mapping_speed'],
+                        handoff_body_margin=self.handoff_body_margin,
                         output_dir=str(self.root/'mapping')))
         self.record('waiting_for_connection')
         self.wait(lambda: self.fresh('mapping')
                   and self.values['mapping']['tracking_valid']
                   and self.fresh('odometry') and self.values['odometry']['tracking_valid']
                   and self.fresh('velocity') and abs(self.speed) < .1
-                  and self.fresh('collisions'), 180., 'stationary mapping inputs unavailable', .5)
+                  and self.fresh('collisions') and self.fresh('lap_state')
+                  and bool(self.values.get('lap_state')),
+                  180., 'stationary mapping inputs unavailable', .5)
         self.collision_start = self.values['collisions']
         loop = LoopClosure()
+        lap_counter = MappingLapCounter(self.values['lap_state'])
         loop.observe(self.values['filtered_odometry']['pose'])
         self.enable('/mapping_controller', True)
-        self.record('mapping', initial_pose=[float(x) for x in self.pose()])
+        self.record('mapping', initial_pose=[float(x) for x in self.pose()],
+                    starting_lap_count=lap_counter.count)
         closed = False
 
         def returned():
             nonlocal closed
-            if not self.fresh('mapping') or not self.values['mapping']['tracking_valid']:
-                return False
             if not self.fresh('velocity'):
                 return False
-            if loop.observe(self.values['filtered_odometry']['pose']) and not closed:
+            returned_to_start = loop.observe(self.values['filtered_odometry']['pose'])
+            crossed = lap_counter.observe(
+                self.values.get('lap_state') if self.fresh('lap_state') else None, loop.distance)
+            if (returned_to_start or crossed) and not closed:
                 closed = True
-                self.record('mapping_complete_waiting_for_coast', mapped_distance_m=loop.distance)
-            return closed and self.handoff_ready()
+                self.record('mapping_complete_waiting_for_coast', mapped_distance_m=loop.distance,
+                            completion_source='lap_crossing' if crossed else 'odometry_return')
+            return closed
 
         self.wait(returned, self.options['mapping_timeout'],
-                  'no validated return and clear coasting handoff', .3)
-        self.enable('/mapping_controller', False)
+                  'no completed mapping circuit', .0)
+        self.prepare_mapping_stop()
         self.record('coasting_before_planning', mapped_distance_m=loop.distance)
-        self.wait(lambda: self.fresh('velocity') and abs(self.speed) < .1,
-                  15., 'car did not stop before planning', .8)
+        self.wait(self.mapping_stopped, 15., 'car did not stop with zero throttle before planning', .8)
+        self.handoff_ready()  # Retain clearance evidence without authorizing motion.
+        self.record('mapping_stopped', speed_m_s=float(self.speed),
+                    planning_stop=self.values.get('planning_stop'),
+                    footprint_diagnostic=self.values.get('handoff'))
+        self.enable('/mapping_controller', False)
         self.stop('driver')  # No second actuator publisher, including disabled publishers.
         initial = [float(x) for x in self.pose()]
         self.call('/mapping_session/save', Trigger, Trigger.Request())

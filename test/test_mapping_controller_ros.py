@@ -23,7 +23,9 @@ class MappingRosTests(unittest.TestCase):
                           '/local_odometry/status', '/mapping_session/status',
                           '/autodrive/roboracer_1/throttle_command',
                           '/autodrive/roboracer_1/steering_command',
-                          '/mapping_controller/status', '/mapping_controller/enable'):
+                          '/mapping_controller/status', '/mapping_controller/enable',
+                          '/mapping_controller/finish', '/mapping_controller/prepare_handoff',
+                          '/mapping_controller/handoff_steering'):
                 args += ['-r', topic + ':=/feature4_test' + topic]
             rclpy.init(args=args)
             node = MappingControllerNode()
@@ -71,6 +73,53 @@ class MappingRosTests(unittest.TestCase):
                     inputs()
                     spin(.05)
                 self.assertTrue(any(value > 0 for value in received))
+                from std_srvs.srv import Trigger
+                from types import SimpleNamespace
+                from unittest.mock import patch
+                node.finish(Trigger.Request(), Trigger.Response())
+                spin(.1)
+                received.clear()
+                for angle in (.3, -.2):
+                    command = SimpleNamespace(steering=angle, target_angle=angle,
+                                              path_clearance=2., reason='driving')
+                    with patch('autodrive_roboracer.mapping_controller_node.compute_mapping_command',
+                               return_value=command):
+                        for _ in range(4):
+                            inputs()
+                            spin(.05)
+                        self.assertAlmostEqual(node.last_steering, angle)
+                self.assertTrue(received and all(value == 0 for value in received))
+                self.assertTrue(node.finishing and node.enabled)
+                node.prepare_handoff(Trigger.Request(), Trigger.Response())
+                self.assertEqual(node.speed_loop.config.target_speed, .35)
+                self.assertTrue(node.handoff_preparing and not node.finishing)
+                with patch('autodrive_roboracer.mapping_controller_node.arc_clearance', return_value=1.2):
+                    for _ in range(8):
+                        node.on_handoff_steering(Float32(data=.4))
+                        inputs()
+                        spin(.05)
+                    self.assertAlmostEqual(node.last_steering, .4)
+                    self.assertLessEqual(node.speed_loop.reference, .35)
+                    with patch('autodrive_roboracer.mapping_controller_node.arc_clearance', return_value=0.):
+                        node.on_handoff_steering(Float32(data=.4))
+                        inputs()
+                        spin(.1)
+                        self.assertEqual(received[-1], 0.)
+                    node.on_handoff_steering(Float32(data=1.5))
+                    inputs()
+                    spin(.1)
+                    self.assertEqual(received[-1], 0.)
+                    node.on_handoff_steering(Float32(data=.4))
+                    inputs()
+                    spin(.05)
+                    node.finish(Trigger.Request(), Trigger.Response())
+                    held = node.last_steering
+                    node.on_handoff_steering(Float32(data=-.4))
+                    for _ in range(4):
+                        inputs()
+                        spin(.05)
+                    self.assertAlmostEqual(node.last_steering, held)
+                    self.assertEqual(received[-1], 0.)
                 spin(.6)
                 self.assertEqual(received[-1], 0)
                 inputs(epoch=1)

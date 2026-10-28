@@ -1,0 +1,12 @@
+{
+  "debug_only": true,
+  "reusable": false,
+  "paused": true,
+  "source_run": "C:\\Users\\alexr\\Documents\\RoboRacerApp\\AutoDRIVE-RoboRacer-Sim-Racing\\autodrive_devkit\\diagnostics\\launcher_map_20261028T034426_332728Z",
+  "archive": "C:\\Users\\alexr\\Documents\\RoboRacerApp\\AutoDRIVE-RoboRacer-Sim-Racing\\autodrive_devkit\\debug_cases\\failed_20261028T034426Z\\debug_bundle.zip",
+  "sha256": "a386686aad274bcb670561ec4e1c4e5d41968738578ef14279ae84183231cb9f",
+  "verified_files": 167,
+  "reason": "User-reported complete failure; collision stop",
+  "generator": "original",
+  "saved_profile_created": false
+}

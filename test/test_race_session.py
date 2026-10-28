@@ -58,6 +58,55 @@ def session(directory):
 
 
 @pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time'])
+def test_generated_run_uses_saved_pose_and_exact_profile_without_mapping_or_planning(tmp_path, generator):
+    cls, fake, order = session(tmp_path)
+    fake.options.update(preset_library=str(tmp_path/'saved_profiles'), generated_directory='/tmp/generated',
+                        track_id='track_2')
+    fake.values['control'] = dict(input_ready=True, unrestricted_profile_peak_m_s=3.)
+    record = dict(directory='/tmp/generated', map_id='example', generator=generator,
+                  initial_pose=[1., 2., .3], maximum_speed=5., meters_per_encoder_unit=.059)
+    with patch('autodrive_roboracer.generated_replay.load_generated', return_value=record), \
+            patch('autodrive_roboracer.generated_replay.snapshot_generated',
+                  return_value=dict(map_file=str(tmp_path/'mapping/map.yaml'))), \
+            patch('autodrive_roboracer.race_session_node.generate') as geometry, \
+            patch('autodrive_roboracer.race_session_node.run_planner_logged') as planner:
+        cls.run(fake)
+    geometry.assert_not_called()
+    planner.assert_not_called()
+    executables = [row[2] for row in order if row[0] == 'start']
+    assert 'async_slam_toolbox_node' not in executables
+    assert 'mapping_controller_node' not in executables
+    assert executables.count('nmpc_tracker_node') == 1
+    localizer = next(row for row in order if row[:2] == ('start', 'localizer'))
+    assert localizer[3]['parameters']['initial_pose'] == [1., 2., .3]
+    # Preserve the generated speed envelope's original 5 m/s ceiling, even if
+    # its actual curvature-limited peak is only 3 m/s.
+    pace_requests = [call.args[2] for call in fake.call.call_args_list
+                     if call.args[0] == '/race_driver/set_parameters']
+    assert pace_requests[0].parameters[0].value.double_value == 5.
+    assert fake.collision_start == 0
+    assert fake.record.call_args.args[0] == 'finished'
+
+
+def test_continuous_generated_stop_disarms_before_a_clean_finish(tmp_path):
+    cls, fake, _ = session(tmp_path)
+    fake.options.update(preset_library=str(tmp_path/'saved_profiles'), generated_directory='/tmp/generated',
+                        track_id='track_2', race_laps=0)
+    fake.phase = 'racing'
+    record = dict(directory='/tmp/generated', map_id='example', generator='original',
+                  initial_pose=[0., 0., 0.], maximum_speed=5., meters_per_encoder_unit=.059)
+    with patch('autodrive_roboracer.generated_replay.load_generated', return_value=record), \
+            patch('autodrive_roboracer.generated_replay.snapshot_generated',
+                  return_value=dict(map_file=str(tmp_path/'mapping/map.yaml'))), \
+            patch.object(cls, 'race_route', side_effect=KeyboardInterrupt):
+        cls.run(fake)
+    fake.enable.assert_called_with('/nmpc', False)
+    fake.wait.assert_called_once()
+    assert fake.record.call_args.args[0] == 'finished'
+    assert fake.record.call_args.kwargs['user_stopped']
+
+
+@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time'])
 def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, generator):
     cls, fake, order = session(tmp_path)
     fake.options['path_generator'] = generator
@@ -67,7 +116,7 @@ def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, ge
             patch('autodrive_roboracer.race_session_node.generate') as generate, \
             patch('autodrive_roboracer.race_session_node.get_package_prefix',
                   return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run') as optimize:
+            patch('autodrive_roboracer.race_session_node.run_planner_logged') as optimize:
         cls.run(fake)
     assert sum(x[:2] == ('start', 'bridge') for x in order) == 1
     assert sum(x[:2] == ('start', 'frontend') for x in order) == 1
@@ -88,6 +137,7 @@ def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, ge
     assert optimize.call_count == 1
     cmd = optimize.call_args.args[0]
     assert cmd[cmd.index('--generator')+1] == generator
+    assert float(cmd[cmd.index('--search-seconds')+1]) < fake.options['planning_timeout']
     assert not any('/reset' in str(c) for c in fake.call.call_args_list)
     assert ('/nmpc', True) in [c.args for c in fake.enable.call_args_list]
 
@@ -133,7 +183,7 @@ def test_acquisition_pace_steps_pass_the_real_rolling_tracker_guard(tmp_path):
             patch('autodrive_roboracer.race_session_node.generate'), \
             patch('autodrive_roboracer.race_session_node.get_package_prefix',
                   return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+            patch('autodrive_roboracer.race_session_node.run_planner_logged'):
         cls.run(fake)
     assert requested[:3] == [1., 1.5, 2.]
     acquisition = [c.kwargs['pace'] for c in fake.record.call_args_list
@@ -150,7 +200,7 @@ def test_explicit_vehicle_conversion_does_not_also_restore_an_old_calibration(tm
             patch('autodrive_roboracer.race_session_node.generate'), \
             patch('autodrive_roboracer.race_session_node.get_package_prefix',
                   return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+            patch('autodrive_roboracer.race_session_node.run_planner_logged'):
         cls.run(fake)
     frontend = next(x for x in order if x[:2] == ('start', 'frontend'))
     assert frontend[3]['parameters']['meters_per_encoder_unit'] == .059
@@ -199,7 +249,7 @@ def test_lap_return_cuts_throttle_and_plans_despite_low_stationary_clearance(tmp
             patch('autodrive_roboracer.race_session_node.generate'), \
             patch('autodrive_roboracer.race_session_node.get_package_prefix',
                   return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+            patch('autodrive_roboracer.race_session_node.run_planner_logged'):
         cls.run(fake)
     assert fake.handoff_ready.call_count == 1  # Diagnostic only, after standstill.
     assert order.index(('throttle cut',)) < order.index(('stationary zero throttle accepted',))
@@ -221,7 +271,7 @@ def test_first_new_lap_ends_mapping_even_when_odometry_return_never_matches(tmp_
     with patch('autodrive_roboracer.race_session_node.LoopClosure', return_value=loop), \
             patch('autodrive_roboracer.race_session_node.generate'), \
             patch('autodrive_roboracer.race_session_node.get_package_prefix', return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+            patch('autodrive_roboracer.race_session_node.run_planner_logged'):
         cls.run(fake)
     assert any(c.args[0] == '/mapping_controller/finish' for c in fake.call.call_args_list)
     event = next(c for c in fake.record.call_args_list if c.args[0] == 'mapping_complete_waiting_for_coast')
@@ -299,7 +349,7 @@ def test_full_mode_configures_full_profile_while_disabled_without_a_lap_ramp(tmp
             patch('autodrive_roboracer.race_session_node.generate'), \
             patch('autodrive_roboracer.race_session_node.get_package_prefix',
                   return_value='/tmp'), \
-            patch('autodrive_roboracer.race_session_node.subprocess.run'):
+            patch('autodrive_roboracer.race_session_node.run_planner_logged'):
         cls.run(fake)
     assert requests == [6.1]
     assert 'acquiring_path' not in [c.args[0] for c in fake.record.call_args_list]

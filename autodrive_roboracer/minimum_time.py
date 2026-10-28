@@ -13,6 +13,7 @@ import time
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize
+from autodrive_roboracer.planning_diagnostics import announce, validation_details
 
 from autodrive_roboracer.lap_time_sqp import optimize_time_line, timed_path
 from autodrive_roboracer.minimum_curvature import path_from_offsets
@@ -31,16 +32,18 @@ def periodic_basis(phase, count):
 
 def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                           steering_limit=.52, steering_rate=1., max_iterations=30,
-                          max_seconds=180., target_lap_s=6.5):
+                          max_seconds=180., target_lap_s=6.5, progress=None):
     if (not math.isfinite(max_seconds) or max_seconds <= 0
             or not math.isfinite(target_lap_s) or target_lap_s <= 0):
         raise ValueError('minimum-time budget and target must be positive and finite')
     started = time.monotonic()
+    announce('minimum_time_search', 'started', budget_s=max_seconds, max_iterations=max_iterations)
     limits = replace(limits, strategy='minimum_time')
     # Establish a competitive feasible incumbent before exploring other basins.
     best_path, best_alpha, report = optimize_time_line(
         grid, corridor, config, limits, initial_offsets, steering_limit, steering_rate,
-        max_iterations=min(12, max_iterations), steering_rate_fraction=1.)
+        max_iterations=min(12, max_iterations), steering_rate_fraction=1., max_seconds=max_seconds,
+        progress=progress)
     corridor = replace(corridor, reference=PeriodicPath(
         corridor.reference.points, np.array(report['reference_knots'])))
     best_time = report['estimated_lap_s']
@@ -71,18 +74,25 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
         nonlocal best_path, best_alpha, best_time, best_check
         if (not np.isfinite(alpha).all() or np.any(alpha < lower-1e-6)
                 or np.any(alpha > upper+1e-6)):
+            announce('direct_candidate', 'rejected', search=label, reason='nonfinite offsets or offset bounds')
             return
         candidate = path_from_offsets(corridor, alpha)
         seconds, samples = timed_path(candidate, limits)
         if seconds >= best_time-1e-5:
+            announce('direct_candidate', 'rejected', search=label, reason='no incumbent improvement',
+                     estimated_lap_s=seconds, best_estimated_lap_s=best_time)
             return
         s, _, _, curvature, velocity, _ = samples
         delta = np.arctan(config.wheelbase*curvature)
         rate = velocity*abs(np.roll(delta, -1)-np.roll(delta, 1))/(2*(s[1]-s[0]))
         if max(abs(curvature)) > curvature_limit+1e-6 or max(rate) > steering_rate+1e-6:
+            announce('direct_candidate', 'rejected', search=label, reason='tracking angle or rate limit',
+                     peak_curvature_per_m=float(max(abs(curvature))), curvature_limit_per_m=curvature_limit,
+                     rate_rad_s=float(max(rate)), rate_limit_rad_s=steering_rate)
             return
-        check = validate_path(grid, candidate, config)
+        check = validate_path(grid, candidate, config, debug_label=f'direct search {label}')
         if not check['valid']:
+            announce('direct_candidate', 'rejected', search=label, **validation_details(check))
             return
         check.update(planned_steering_rate_rad_s=float(max(rate)), tracking_angle_valid=True)
         event = dict(stage=label, before_s=best_time, estimated_lap_s=seconds,
@@ -90,6 +100,8 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
         history.append(event)
         print(json.dumps(event), flush=True)
         best_path, best_alpha, best_time, best_check = candidate, alpha.copy(), seconds, check
+        if progress is not None:
+            progress.update(best_path, best_time, best_check, label)
 
     # Coarse controls move entire corner entries/exits; finer controls refine
     # apex placement. Three starts at the coarse scale explore distinct basins.
@@ -115,6 +127,12 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
             for seed_id, anchor in enumerate(stage_seeds):
                 check_budget()
                 label = f'{count}_controls_seed_{seed_id}'
+                search_started = time.monotonic()
+                announce('direct_search', 'started', search=label, controls=count,
+                         seed=seed_id, starts_at_resolution=len(stage_seeds),
+                         remaining_budget_s=max(0., max_seconds-(search_started-started)))
+                if progress is not None:
+                    progress.set_stage(label)
                 anchor_path = path_from_offsets(corridor, anchor)
                 base = [anchor_path.spline(t, d) for d in range(3)]
                 cache_x = cache_value = None
@@ -142,10 +160,14 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
 
                 def callback(x):
                     if not np.isfinite(x).all():
+                        announce('direct_candidate', 'rejected', search=label, reason='nonfinite solver proposal')
                         return
                     _, constraints, alpha = evaluate(x)
                     if constraints.min() >= -1e-6:
                         retain(alpha, label)
+                    else:
+                        announce('direct_candidate', 'rejected', search=label,
+                                 reason='collocation constraints', minimum_constraint=float(constraints.min()))
 
                 result = minimize(lambda x: evaluate(x)[0], np.zeros(count), method='SLSQP',
                                   bounds=[(-.6, .6)]*count,
@@ -155,8 +177,14 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                 callback(result.x)
                 history.append(dict(stage=label, solver_success=bool(result.success),
                                     solver_message=str(result.message), evaluations=int(result.nfev)))
+                announce('direct_search', 'completed', search=label, success=bool(result.success),
+                         reason=str(result.message), evaluations=int(result.nfev),
+                         elapsed_s=time.monotonic()-search_started, best_estimated_lap_s=best_time)
     except BudgetExpired:
         termination = 'time_budget_retained_best_validated_line'
+        announce('direct_search', 'stopped', reason='time budget', elapsed_s=time.monotonic()-started)
+    announce('minimum_time_search', 'completed', reason=termination,
+             best_estimated_lap_s=best_time, elapsed_s=time.monotonic()-started)
     report.update(planner='multistart_direct_minimum_time', estimated_lap_s=best_time,
                   optimized=bool(best_time < report['baseline_estimated_lap_s']-1e-4),
                   fallback_used=bool(best_time >= report['baseline_estimated_lap_s']-1e-4),

@@ -1,0 +1,18 @@
+{
+  "track_id": "track_2",
+  "clockwise": false,
+  "planning_start": [
+    0.2772808686703863,
+    -0.02434542871988883,
+    0.17815613140033779
+  ],
+  "initial_pose": [
+    -1.701182450840494e-11,
+    5.743917098592879e-05,
+    9.302613994677244e-07
+  ],
+  "source": "diagnostics/launcher_map_20261028T134752_865440Z",
+  "map_file": "map.yaml",
+  "name": "launcher_map_20261028T134752_865440Z",
+  "map_id": "launcher_map_20261028T134752_865440Z_38e7e9016518dc28"
+}

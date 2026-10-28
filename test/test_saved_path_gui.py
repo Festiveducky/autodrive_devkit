@@ -100,3 +100,177 @@ def test_busy_run_rejects_selection_for_management(window):
     view.refresh()
     assert view.move_button.instate(['disabled'])
     assert view.delete_button.instate(['disabled'])
+
+
+def test_timeout_values_reach_worker_and_survive_gui_reload(window, monkeypatch):
+    import json
+    import threading
+    view, base = window
+    expected = dict(mapping_timeout=450., planning_timeout=600., search_seconds=400., progress_interval=3.)
+    for key, value in expected.items():
+        view.timeout_vars[key].set(value)
+    dispatched = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            dispatched.append(kwargs)
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    view.start('map')
+    assert dispatched[0]['args'][-1] == expected
+    saved = json.loads((base/'diagnostics/gui_settings.json').read_text())
+    assert {key: saved[key] for key in expected} == expected
+    assert saved['tuning'] == view.tuning_settings
+    reloaded = type(view)(view.root)
+    assert {key: var.get() for key, var in reloaded.timeout_vars.items()} == expected
+
+
+def test_progress_message_updates_log_and_path_canvas(window):
+    import json
+    view, base = window
+    folder = base/'diagnostics/preview'
+    folder.mkdir(parents=True)
+    (folder/'best_path_so_far.json').write_text(json.dumps(dict(xy=[[0, 0], [2, 0], [1, 1]])))
+    view.messages.put(json.dumps(dict(stage='best_path_progress', estimated_lap_s=12.3,
+        length_m=46., clearance_m=.21, elapsed_s=10., search_stage='searching',
+        checkpoint='/home/autodrive_devkit/src/autodrive_devkit/diagnostics/preview/best_path_so_far.json')))
+    view.poll()
+    assert '12.300' in view.best_summary.get()
+    assert len(view.path_canvas.find_all()) == 1
+    assert 'Best validated path: estimated 12.300 s' in view.text.get('1.0', 'end')
+
+
+def test_invalid_search_budget_does_not_start_a_run(window):
+    view, _ = window
+    view.timeout_vars['search_seconds'].set(1000.)
+    view.start('map')
+    assert not view.busy
+    assert '75%' in view.messages.get_nowait()
+
+
+def test_tuning_survives_reload_and_is_dispatched_for_every_generator(window, monkeypatch):
+    import threading
+    view, _ = window
+    selected = dict(safety_margin=.08, localization_margin=.12, maximum_speed=8., maximum_turn_speed=4.,
+                    lateral_acceleration=5., friction=.9, grip_fraction=.85,
+                    acceleration=1.8, coast_deceleration=1.2, steering_rate=.8)
+    for key, value in selected.items():
+        view.tuning_vars[key].set(value)
+    dispatched = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            dispatched.append(kwargs)
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    for label in view.generators['values']:
+        view.busy = False
+        view.generator.set(label)
+        view.start('map')
+        assert dispatched[-1]['kwargs']['tuning'] == selected
+    reloaded = type(view)(view.root)
+    assert {key: var.get() for key, var in reloaded.tuning_vars.items()} == selected
+    reloaded.restore_tuning()
+    from autodrive_roboracer.planning_settings import TUNING_DEFAULTS
+    assert {key: var.get() for key, var in reloaded.tuning_vars.items()} == TUNING_DEFAULTS
+
+
+def test_saved_map_generation_dispatch_and_all_generator_results_are_grouped(window, monkeypatch):
+    import json
+    import threading
+    view, base = window
+    source = base/'saved_maps/example'
+    source.mkdir(parents=True)
+    (source/'map.json').write_text(json.dumps(dict(map_id='example', name='example', track_id='track_2',
+        source='diagnostics/original', map_file='map.yaml', clockwise=False,
+        initial_pose=[0, 0, 0], planning_start=[1, 0, 0])))
+    for mode in ('original', 'straight_sprint', 'minimum_time'):
+        folder = base/'generated_paths/example'/mode
+        folder.mkdir(parents=True)
+        (folder/'generation.json').write_text(json.dumps(dict(map_id='example', generator=mode,
+                                                             estimated_lap_s=12., tuning={})))
+    view.refresh()
+    assert not view.plan_button.instate(['disabled'])
+    assert len(view.generated_paths['values']) == 3
+    dispatched = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            dispatched.append(kwargs)
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    view.start('plan')
+    assert dispatched[-1]['args'][0] == 'plan'
+    assert dispatched[-1]['kwargs']['map_source'] == 'saved_maps/example'
+
+
+def test_selected_map_preview_updates_on_selection_without_docker(window, monkeypatch):
+    import json
+    import tkinter as tk
+    view, base = window
+    for name, dimensions in [('first', (100, 60)), ('second', (80, 100))]:
+        folder = base/'saved_maps'/name
+        folder.mkdir(parents=True)
+        image = tk.PhotoImage(master=view.root, width=dimensions[0], height=dimensions[1])
+        image.put('#ffffff', to=(0, 0, dimensions[0], dimensions[1]))
+        image.put('#000000', to=(0, 0, 6, dimensions[1]))
+        image.write(str(folder/'map image.png'), format='png')
+        (folder/'map.yaml').write_text('image: "map image.png"\nresolution: 0.05\norigin:\n- 0\n- 0\n- 0\n')
+        (folder/'map.json').write_text(json.dumps(dict(map_id=name, name=name, track_id='track_2',
+            source='diagnostics/'+name, map_file='map.yaml', clockwise=False,
+            initial_pose=[1, 1, 0], planning_start=[1, 1, 0])))
+    view.refresh()
+    for name, dimensions in [('first', (100, 60)), ('second', (80, 100))]:
+        label = next(label for label, source in view.map_records.items() if source == 'saved_maps/'+name)
+        view.map_choice.set(label)
+        view.maps.event_generate('<<ComboboxSelected>>')
+        view.root.update_idletasks()
+        assert (view._map_original.width(), view._map_original.height()) == dimensions
+        assert view.map_canvas.find_withtag('map_raster')
+        assert view.map_canvas.find_withtag('map_start')
+        assert 'Saved copy available' in view.map_summary.get()
+        assert view.preview_tabs.select() == str(view.map_preview_tab)
+    view.track.set('track_1')
+    view.refresh()
+    assert not view.map_canvas.find_all()
+    assert view._map_original is None
+
+
+def test_run_generated_is_separate_and_dispatches_selected_record(window, monkeypatch):
+    import json
+    import threading
+    view, base = window
+    assert view.run_generated_button.instate(['disabled'])
+    folder = base/'saved_maps/example'
+    folder.mkdir(parents=True)
+    (folder/'map.json').write_text(json.dumps(dict(map_id='example', name='example', track_id='track_2',
+        source='diagnostics/original', map_file='map.yaml', clockwise=False,
+        initial_pose=[0, 0, 0], planning_start=[1, 0, 0])))
+    route = base/'generated_paths/example/sprint'
+    route.mkdir(parents=True)
+    (route/'generation.json').write_text(json.dumps(dict(map_id='example', track_id='track_2',
+        generator='straight_sprint', estimated_lap_s=12., tuning={})))
+    view.refresh()
+    assert not view.run_generated_button.instate(['disabled'])
+    dispatched = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            dispatched.append(kwargs)
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    view.run_generated_button.invoke()
+    assert dispatched[-1]['args'][0] == 'run-generated'
+    assert dispatched[-1]['kwargs']['generated_path'] == 'generated_paths/example/sprint'
+    assert view.run_generated_button.instate(['disabled'])
+    view.messages.put(None)
+    view.poll()
+    assert not view.run_generated_button.instate(['disabled'])

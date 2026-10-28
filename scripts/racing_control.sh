@@ -31,7 +31,7 @@ if [[ "$1" == build ]]; then
   fi
   mkdir -p /tmp/mapping_ws/src/autodrive_devkit
   cd "$base"
-  tar --exclude=./diagnostics --exclude=./saved_profiles --exclude=./.git --exclude=__pycache__ -cf - . |
+  tar --exclude=./diagnostics --exclude=./saved_profiles --exclude=./saved_maps --exclude=./generated_paths --exclude=./.git --exclude=__pycache__ -cf - . |
     tar --warning=no-timestamp -C /tmp/mapping_ws/src/autodrive_devkit -xf -
   cd /tmp/mapping_ws
   colcon build --packages-select autodrive_roboracer --executor sequential

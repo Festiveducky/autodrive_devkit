@@ -110,10 +110,14 @@ class StaticMapMatcher:
             return None
         return result
 
-    def match(self, points, initial, allow_partial=False):
+    def match(self, points, initial, allow_partial=False, minimum_normal_diversity=None):
         started = time.monotonic()
         points, pose = np.asarray(points, dtype=float), np.asarray(initial, dtype=float).copy()
         result = MatchResult()
+        diversity_threshold = (self.minimum_normal_diversity if minimum_normal_diversity is None
+                               else float(minimum_normal_diversity))
+        if not 0 <= diversity_threshold < .5:
+            raise ValueError('normal diversity must be within zero and one half')
         if (points.ndim != 2 or points.shape[1] != 2 or len(points) < 35
                 or pose.shape != (3,) or not np.isfinite(pose).all()
                 or not np.isfinite(points).all()):
@@ -152,7 +156,7 @@ class StaticMapMatcher:
             result.condition = float(eigen[-1]/max(eigen[0], 1e-12))
             normal_eigen, normal_basis = np.linalg.eigh(normal.T@(weight[:, None]*normal))
             result.normal_diversity = float(normal_eigen[0]/max(normal_eigen.sum(), 1e-12))
-            if result.normal_diversity < self.minimum_normal_diversity:
+            if result.normal_diversity < diversity_threshold:
                 # Raster stair steps can make parallel walls algebraically full
                 # rank. Normal-direction diversity detects their weak physical
                 # translation mode independently of yaw's distance/units scale.
@@ -237,6 +241,7 @@ class MapLocalizer:
         self.weak_direction = None
         self.recovery_attempted = self.recovery_selected = False
         self.predicted_pose = None
+        self.normal_diversity_threshold = matcher.minimum_normal_diversity
 
     @property
     def longitudinal_radius(self):
@@ -249,7 +254,23 @@ class MapLocalizer:
             self.previous_map, compose(inverse(self.previous_odom), local)))
         self.predicted_pose = np.array(predicted, copy=True)
         self.recovery_attempted = self.recovery_selected = False
+        threshold = self.matcher.minimum_normal_diversity
+        if self.allow_partial and self.weak_direction is not None:
+            # Parallel raster walls can hover just above the entry threshold.
+            # Clearing the weak-axis state on each such fit accumulates many
+            # individually small, false longitudinal corrections. Require more
+            # independent wall directions to release an established weak mode.
+            threshold = max(threshold, min(.05, 2.5*threshold))
+        self.normal_diversity_threshold = threshold
         result = self.matcher.match(points, predicted, allow_partial=self.allow_partial)
+        if (self.allow_partial and self.weak_direction is not None and result.valid
+                and not result.partial_geometry and result.normal_diversity < threshold):
+            # Inspect the converged full fit first: approaching a real end wall
+            # from an offset prior may initially have poor correspondences, but
+            # finish with strong geometry. Only a still-ambiguous final fit is
+            # repeated with its weak translation held to the motion prior.
+            result = self.matcher.match(points, predicted, allow_partial=True,
+                                        minimum_normal_diversity=threshold)
         recovered = False
         if (self.weak_direction is not None and self.partial_distance > 1.
                 and self.longitudinal_radius > .5

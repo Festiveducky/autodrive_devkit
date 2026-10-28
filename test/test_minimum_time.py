@@ -1,6 +1,7 @@
 """Generalized minimum-time search and independent export gates."""
 
 from dataclasses import replace
+import json
 from unittest.mock import patch
 
 import numpy as np
@@ -41,7 +42,7 @@ def test_search_generalizes_frame_direction_and_preserves_limits(clockwise, orig
 
 
 @pytest.mark.parametrize('bad_value', [1000., np.nan])
-def test_infeasible_optimizer_output_cannot_replace_validated_incumbent(bad_value):
+def test_infeasible_optimizer_output_cannot_replace_validated_incumbent(bad_value, capsys):
     grid, corridor = synthetic_corridor()
     def bad_result(fun, x0, **kwargs):
         from types import SimpleNamespace
@@ -52,6 +53,12 @@ def test_infeasible_optimizer_output_cannot_replace_validated_incumbent(bad_valu
             grid, corridor, PlanningConfig(), limits(), np.zeros(48), max_iterations=1)
     assert validate_path(grid, path, PlanningConfig())['valid']
     assert report['estimated_lap_s'] == report['warm_start_estimated_lap_s']
+    logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{')]
+    assert sum(line.get('stage') == 'direct_search' and line['event'] == 'started' for line in logs) >= 3
+    assert any(line.get('stage') == 'direct_candidate' and line['event'] == 'rejected' for line in logs)
+    assert any(line.get('stage') == 'direct_search' and line['event'] == 'completed'
+               and line['reason'] == 'claimed solved' for line in logs)
+    assert logs[-1]['stage'] == 'minimum_time_search' and logs[-1]['event'] == 'completed'
 
 
 def test_budget_keeps_safe_best_and_target_does_not_inflate_vehicle_limits():

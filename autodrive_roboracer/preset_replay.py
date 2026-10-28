@@ -129,9 +129,11 @@ def validate_envelope(root, manifest):
     from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap, load_validated_path
     values = next(iter(yaml.safe_load((root/'controller.yaml').read_text()).values()))[
         'ros__parameters']
-    path = load_validated_path(root/manifest['path_file'],
-                               TrackMap.load(root/manifest['map_file']), PlanningConfig())
+    from autodrive_roboracer.track_geometry import stored_planning_config
+    path = load_validated_path(root/manifest['path_file'], TrackMap.load(root/manifest['map_file']),
+                               stored_planning_config(root/manifest['path_file']))
     reference = RacingReference(path, SpeedLimits(
+        maximum_turn_speed=values.get('maximum_turn_speed'),
         maximum=manifest['pace_m_s'], friction=values['friction'],
         grip_fraction=values['grip_fraction'], lateral_acceleration=values['lateral_acceleration'],
         acceleration=values['acceleration'], deceleration=values['coast_deceleration'],

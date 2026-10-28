@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.request
+from autodrive_roboracer.planning_settings import TUNING_DEFAULTS, TUNING_LABELS, validate_tuning
 
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +24,19 @@ ARCHIVE_SHA = '1a69a6db1473e4c2cabe34e3fd38186fcde3f5bacf00e5e9fcfa0b6b43263303'
 GENERATORS = {'Original (minimum curvature + lap time)': 'original',
               'Straight-line sprint': 'straight_sprint',
               'Minimum lap time (multistart)': 'minimum_time'}
+TIMEOUT_DEFAULTS = dict(mapping_timeout=300., planning_timeout=240., search_seconds=180.,
+                        progress_interval=10.)
+
+
+def validate_timeouts(values):
+    result = {key: float(values[key]) for key in TIMEOUT_DEFAULTS}
+    if any(not math.isfinite(value) or value <= 0 for value in result.values()):
+        raise ValueError('Timeouts and progress interval must be positive seconds.')
+    if result['planning_timeout'] < 10:
+        raise ValueError('Planning timeout must be at least 10 seconds.')
+    if result['search_seconds'] > .75*result['planning_timeout']:
+        raise ValueError('Search budget must be at most 75% of planning timeout; leave time to save results.')
+    return result
 
 
 def docker(*args):
@@ -90,18 +105,26 @@ def prepare(mapping, log):
 
 
 def execute(action, track='track_2', preset='13p26s_20261027', laps=3, log=print,
-            cancelled=None, generator='original'):
+            cancelled=None, generator='original', timeouts=None, map_source='', tuning=None,
+            generated_path=''):
     if generator not in GENERATORS.values():
         raise ValueError('Unknown path generator')
-    if action in ('map', 'run'):
+    settings = validate_timeouts(timeouts or TIMEOUT_DEFAULTS)
+    tuning = validate_tuning(tuning)
+    if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
         prepare(action == 'map', log)
         if cancelled is not None and cancelled.is_set():
             log('Start cancelled during setup; no driving stack was launched.')
             return
     args = docker('exec', '-i', CONTAINER, 'bash', WRAPPER, action)
-    if action in ('map', 'run'):
+    if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
         args += ['--track', track, '--preset', preset, '--laps', str(laps)]
         args += ['--generator', generator]
+        args += ['--map-source', map_source, '--tuning-json', json.dumps(tuning)]
+        if action == 'run-generated':
+            args += ['--generated-path', generated_path]
+        for key, value in settings.items():
+            args += ['--'+key.replace('_', '-'), str(value)]
     run(args, log)
 
 
@@ -118,13 +141,26 @@ class RacingWindow:
         self.preset = tk.StringVar()
         self.laps = tk.IntVar(value=3)
         self.generator = tk.StringVar(value=next(iter(GENERATORS)))
+        self.timeout_settings = dict(TIMEOUT_DEFAULTS)
+        self.tuning_settings = dict(TUNING_DEFAULTS)
+        settings_file = ROOT/'diagnostics/gui_settings.json'
+        if settings_file.exists():
+            try:
+                saved_settings = json.loads(settings_file.read_text(encoding='utf-8'))
+                self.timeout_settings = validate_timeouts({**TIMEOUT_DEFAULTS, **saved_settings})
+                self.tuning_settings = validate_tuning(saved_settings.get('tuning'))
+            except (ValueError, KeyError, TypeError):
+                pass
+        self.timeout_vars = {key: tk.DoubleVar(value=value) for key, value in self.timeout_settings.items()}
+        self.tuning_vars = {key: tk.DoubleVar(value=value) for key, value in self.tuning_settings.items()}
+        self.map_choice, self.generated_choice = tk.StringVar(), tk.StringVar()
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Track name (use a new name when switching tracks)').grid(
             row=0, column=0, columnspan=3, sticky='w')
         self.tracks = ttk.Combobox(frame, textvariable=self.track)
         self.tracks.grid(row=1, column=0, columnspan=3, sticky='ew', pady=4)
-        ttk.Label(frame, text='Saved lap').grid(row=2, column=0, sticky='w')
+        ttk.Label(frame, text='Verified saved lap (measured)').grid(row=2, column=0, sticky='w')
         self.presets = ttk.Combobox(frame, textvariable=self.preset, state='readonly', width=62)
         self.presets.grid(row=3, column=0, columnspan=3, sticky='ew', pady=4)
         ttk.Label(frame, text='Laps (0 = continuous)').grid(row=4, column=0, sticky='w')
@@ -139,17 +175,68 @@ class RacingWindow:
         self.move_button.grid(row=6, column=1, sticky='ew')
         self.delete_button = ttk.Button(frame, text='Delete saved…', command=self.delete_saved)
         self.delete_button.grid(row=6, column=2, sticky='ew')
-        ttk.Label(frame, text='Mapping path generator').grid(row=7, column=0, sticky='w')
+        ttk.Label(frame, text='Path generator').grid(row=7, column=0, sticky='w')
         self.generators = ttk.Combobox(frame, textvariable=self.generator, state='readonly',
                                       values=list(GENERATORS), width=43)
         self.generators.grid(row=7, column=1, columnspan=2, sticky='ew')
-        ttk.Label(frame, text='Reset Unity → Autonomous → Connect when the bridge starts.\n'
-                  'Run saved uses its archived path and controller.\n'
-                  'Map and race saves faster clean bests automatically after stopping.').grid(
-                      row=8, column=0, columnspan=3, sticky='w', pady=8)
-        self.text = tk.Text(frame, width=88, height=18, state='disabled')
-        self.text.grid(row=9, column=0, columnspan=3, sticky='nsew')
-        frame.rowconfigure(9, weight=1)
+        limits = ttk.LabelFrame(frame, text='Timeouts / progress (seconds)', padding=6)
+        limits.grid(row=8, column=0, columnspan=3, sticky='ew', pady=6)
+        for column, (key, label) in enumerate((('mapping_timeout', 'Mapping timeout'),
+                ('planning_timeout', 'Planning timeout'), ('search_seconds', 'Search budget'),
+                ('progress_interval', 'Progress every'))):
+            ttk.Label(limits, text=label).grid(row=0, column=column, sticky='w')
+            ttk.Spinbox(limits, from_=1, to=3600, textvariable=self.timeout_vars[key], width=12).grid(
+                row=1, column=column, sticky='ew', padx=(0, 8))
+            limits.columnconfigure(column, weight=1)
+        tuning = ttk.LabelFrame(frame, text='Safety / speed — applies to all generators', padding=6)
+        tuning.grid(row=9, column=0, columnspan=3, sticky='ew')
+        for index, (key, label) in enumerate(TUNING_LABELS.items()):
+            row, column = (index//5)*2, index % 5
+            ttk.Label(tuning, text=label).grid(row=row, column=column, sticky='w')
+            ttk.Entry(tuning, textvariable=self.tuning_vars[key], width=12).grid(
+                row=row+1, column=column, sticky='ew', padx=(0, 6))
+            tuning.columnconfigure(column, weight=1)
+        ttk.Button(tuning, text='Restore defaults', command=self.restore_tuning).grid(row=4, column=4)
+        ttk.Label(frame, text='Map for this track').grid(row=10, column=0, sticky='w')
+        self.maps = ttk.Combobox(frame, textvariable=self.map_choice, state='readonly', width=62)
+        self.maps.grid(row=10, column=1, columnspan=2, sticky='ew', pady=3)
+        self.maps.bind('<<ComboboxSelected>>', lambda e: self.refresh_generated())
+        self.save_map_button = ttk.Button(frame, text='Save selected map', command=lambda: self.start('save-map'))
+        self.save_map_button.grid(row=11, column=0, sticky='ew')
+        self.plan_button = ttk.Button(frame, text='Generate path from map', command=lambda: self.start('plan'))
+        self.plan_button.grid(row=11, column=1, sticky='ew')
+        ttk.Label(frame, text='No driving / remapping').grid(row=11, column=2)
+        ttk.Label(frame, text='Generated paths (model time)').grid(row=12, column=0, sticky='w')
+        self.generated_paths = ttk.Combobox(frame, textvariable=self.generated_choice, state='readonly')
+        self.generated_paths.grid(row=12, column=1, sticky='ew', pady=3)
+        self.generated_paths.bind('<<ComboboxSelected>>', lambda e: self.preview_generated())
+        self.run_generated_button = ttk.Button(frame, text='Run generated path',
+                                                command=lambda: self.start('run-generated'))
+        self.run_generated_button.grid(row=12, column=2, sticky='ew')
+        ttk.Label(frame, text='Reset Unity → Autonomous → Connect when the bridge starts. Run saved uses archived settings.\n'
+                  'Maps save automatically during mapping or path generation; use Save selected map to keep an older recording.').grid(
+                      row=13, column=0, columnspan=3, sticky='w', pady=4)
+        self.text = tk.Text(frame, width=88, height=10, state='disabled')
+        self.text.grid(row=14, column=0, columnspan=2, sticky='nsew')
+        self.preview_tabs = ttk.Notebook(frame)
+        self.preview_tabs.grid(row=14, column=2, sticky='nsew', padx=(6, 0))
+        self.map_preview_tab = ttk.Frame(self.preview_tabs, padding=4)
+        preview = ttk.Frame(self.preview_tabs, padding=4)
+        self.path_preview_tab = preview
+        self.preview_tabs.add(self.map_preview_tab, text='Selected map')
+        self.preview_tabs.add(preview, text='Best path')
+        self.map_summary = tk.StringVar(value='Select a map to preview it.')
+        ttk.Label(self.map_preview_tab, textvariable=self.map_summary, wraplength=240).pack(fill='x')
+        self.map_canvas = tk.Canvas(self.map_preview_tab, width=240, height=160,
+                                    background='#e8edf2', highlightthickness=0)
+        self.map_canvas.pack(fill='both', expand=True)
+        self.map_canvas.bind('<Configure>', lambda e: self.draw_selected_map())
+        self._map_original = self._map_photo = self._map_metadata = self._map_item = None
+        self.best_summary = tk.StringVar(value='Waiting for planning…')
+        ttk.Label(preview, textvariable=self.best_summary, wraplength=240).pack(fill='x')
+        self.path_canvas = tk.Canvas(preview, width=240, height=160, background='#f5f6f8', highlightthickness=0)
+        self.path_canvas.pack(fill='both', expand=True)
+        frame.rowconfigure(14, weight=1)
         for column in range(3):
             frame.columnconfigure(column, weight=1)
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -169,7 +256,19 @@ class RacingWindow:
             if row.get('track_id') == self.track.get():
                 label = f"{row['best_unity_lap_s']:.4f} s — {file.parent.name}"
                 self.records[label] = file.parent.name
+        from autodrive_roboracer.map_library import list_maps
+        maps = list_maps(ROOT)
+        tracks.update(item['track_id'] for item in maps)
         self.tracks['values'] = sorted(tracks)
+        self.map_records = {item['name']+' — '+item['source'].split('/')[0]: item['source']
+                            for item in maps if item['track_id'] == self.track.get()}
+        self.maps['values'] = sorted(self.map_records, reverse=True)
+        if self.map_choice.get() not in self.map_records:
+            self.map_choice.set(self.maps['values'][0] if self.map_records else '')
+        map_state = ['!disabled'] if self.map_records and not self.busy else ['disabled']
+        self.plan_button.state(map_state)
+        self.save_map_button.state(map_state)
+        self.refresh_generated()
         labels = sorted(self.records, key=lambda key: float(key.split()[0]))
         self.presets['values'] = labels
         if self.preset.get() not in labels:
@@ -177,6 +276,77 @@ class RacingWindow:
         state = ['!disabled'] if labels and not self.busy else ['disabled']
         self.move_button.state(state)
         self.delete_button.state(state)
+
+    def restore_tuning(self):
+        for key, value in TUNING_DEFAULTS.items():
+            self.tuning_vars[key].set(value)
+
+    def refresh_generated(self):
+        from autodrive_roboracer.map_library import list_generated
+        source = self.map_records.get(self.map_choice.get())
+        rows = list_generated(ROOT, source) if source else []
+        self.generated_records = {f"{row['estimated_lap_s']:.3f} s | {row['generator']} | {Path(row['directory']).name}": row
+                                  for row in rows}
+        labels = sorted(self.generated_records, key=lambda label: float(label.split()[0]))
+        self.generated_paths['values'] = labels
+        if self.generated_choice.get() not in labels:
+            self.generated_choice.set(labels[0] if labels else '')
+        self.run_generated_button.state(['!disabled'] if labels and not self.busy else ['disabled'])
+        self.preview_selected_map(source)
+
+    def preview_selected_map(self, source):
+        import tkinter as tk
+        from autodrive_roboracer.map_library import describe_source, saved_map_copy
+        from autodrive_roboracer.map_preview import read_preview_metadata
+        self.map_canvas.delete('all')
+        self._map_original = self._map_photo = self._map_metadata = self._map_item = None
+        self.preview_tabs.select(self.map_preview_tab)
+        if not source:
+            self.map_summary.set('Select a map to preview it.')
+            return
+        try:
+            item = describe_source(ROOT, source)
+            metadata = read_preview_metadata(item['map_file'])
+            raster = tk.PhotoImage(master=self.root, file=str(metadata['image']))
+            self._map_original, self._map_metadata, self._map_item = raster, metadata, item
+            saved = ('Saved copy available · orange dot = recorded start' if saved_map_copy(ROOT, source)
+                     else 'Recording only · Save selected map keeps a separate copy')
+            self.map_summary.set(f"{raster.width()*metadata['resolution']:.1f} × "
+                                 f"{raster.height()*metadata['resolution']:.1f} m · "
+                                 f"{'clockwise' if item['clockwise'] else 'counterclockwise'}\n{saved}")
+            self.draw_selected_map()
+        except (OSError, ValueError, KeyError, tk.TclError) as exc:
+            self.map_summary.set('Map preview unavailable: '+str(exc))
+
+    def draw_selected_map(self):
+        if self._map_original is None:
+            return
+        from autodrive_roboracer.map_preview import world_to_image
+        width, height = max(240, self.map_canvas.winfo_width()), max(160, self.map_canvas.winfo_height())
+        raster = self._map_original
+        divisor = max(1, math.ceil(max(raster.width()/max(1, width-16), raster.height()/max(1, height-16))))
+        multiplier = max(1, int(min((width-16)/raster.width(), (height-16)/raster.height()))) if divisor == 1 else 1
+        self._map_photo = raster.subsample(divisor, divisor).zoom(multiplier, multiplier)
+        x, y = (width-self._map_photo.width())/2, (height-self._map_photo.height())/2
+        self.map_canvas.delete('all')
+        self.map_canvas.create_image(x, y, image=self._map_photo, anchor='nw', tags='map_raster')
+        px, py = world_to_image(self._map_item['initial_pose'], self._map_metadata, raster.height())
+        if 0 <= px < raster.width() and 0 <= py < raster.height():
+            px, py = x+px*multiplier/divisor, y+py*multiplier/divisor
+            self.map_canvas.create_oval(px-3, py-3, px+3, py+3, fill='#e08721', outline='white', tags='map_start')
+
+    def preview_generated(self):
+        row = self.generated_records.get(self.generated_choice.get())
+        if row:
+            self.preview_tabs.select(self.path_preview_tab)
+            folder = Path(row['directory'])
+            checkpoint = folder/'best_path_so_far.json'
+            report = json.loads((folder/'report.json').read_text(encoding='utf-8'))
+            if checkpoint.exists():
+                self.show_best_path(dict(estimated_lap_s=row['estimated_lap_s'],
+                    length_m=report['path_length_m'], clearance_m=report['validation']['minimum_footprint_clearance_m'],
+                    checkpoint=BASE+'/'+checkpoint.relative_to(ROOT).as_posix()))
+            self.messages.put('Generated path: '+str(folder)+' (planned path; verified laps are listed separately).')
 
     def selected_saved(self):
         if self.busy:
@@ -254,13 +424,15 @@ class RacingWindow:
         except Exception as exc:
             messagebox.showerror('Delete saved path', str(exc), parent=self.root)
 
-    def worker(self, action, track, preset, laps, generator='original'):
+    def worker(self, action, track, preset, laps, generator='original', timeouts=None,
+               map_source='', tuning=None, generated_path=''):
         try:
-            execute(action, track, preset, laps, self.messages.put, self.cancelled, generator)
+            execute(action, track, preset, laps, self.messages.put, self.cancelled, generator, timeouts,
+                    map_source, tuning, generated_path)
         except Exception as exc:
             self.messages.put('ERROR: '+str(exc))
         finally:
-            if action in ('map', 'run'):
+            if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
                 self.messages.put(None)
 
     def start(self, action):
@@ -270,9 +442,22 @@ class RacingWindow:
             laps = self.laps.get()
             if laps < 0:
                 raise ValueError('Laps must be nonnegative')
+            settings = validate_timeouts({key: value.get() for key, value in self.timeout_vars.items()})
+            tuning = validate_tuning({key: value.get() for key, value in self.tuning_vars.items()})
+            map_source = self.map_records.get(self.map_choice.get(), '')
+            if action in ('plan', 'save-map') and not map_source:
+                raise ValueError('Select a saved map first.')
             sys.path.insert(0, str(ROOT))
             from autodrive_roboracer.race_presets import safe_name
             track = safe_name(self.track.get())
+            generated_path = ''
+            if action == 'run-generated':
+                selected = self.generated_records.get(self.generated_choice.get())
+                if not selected:
+                    raise ValueError('Select a generated path first.')
+                if selected.get('track_id') != track:
+                    raise ValueError('Refresh generated paths after changing the track name.')
+                generated_path = Path(selected['directory']).relative_to(ROOT).as_posix()
             preset = self.records.get(self.preset.get(), '')
             if action == 'run' and not preset:
                 raise ValueError('Select a saved lap first')
@@ -280,19 +465,35 @@ class RacingWindow:
                 manifest = json.loads((ROOT/'saved_profiles'/preset/'manifest.json').read_text())
                 if manifest['track_id'] != track:
                     raise ValueError('Refresh saved laps after changing the track name')
+            settings_file = ROOT/'diagnostics/gui_settings.json'
+            settings_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = settings_file.with_suffix('.tmp')
+            temporary.write_text(json.dumps(dict(settings, tuning=tuning), indent=2)+'\n', encoding='utf-8')
+            temporary.replace(settings_file)
         except Exception as exc:
             self.messages.put(str(exc))
             return
         self.busy = True
+        self.timeout_settings = settings
+        self.best_summary.set('Waiting for planning…')
+        self.path_canvas.delete('all')
+        if action in ('map', 'plan'):
+            self.preview_tabs.select(self.path_preview_tab)
         self.cancelled.clear()
         self.map_button.state(['disabled'])
         self.run_button.state(['disabled'])
         self.move_button.state(['disabled'])
         self.delete_button.state(['disabled'])
+        self.plan_button.state(['disabled'])
+        self.save_map_button.state(['disabled'])
+        self.run_generated_button.state(['disabled'])
         generator = GENERATORS[self.generator.get()]
-        self.messages.put('Mapping generator: '+self.generator.get() if action == 'map'
-                          else 'Replaying the saved path and controller.')
-        threading.Thread(target=self.worker, args=(action, track, preset, laps, generator),
+        self.messages.put(('Path generator: '+self.generator.get()) if action in ('map', 'plan')
+                          else 'Saving selected map.' if action == 'save-map'
+                          else 'Running generated path with its recorded settings; faster clean laps will be saved as verified laps.'
+                          if action == 'run-generated' else 'Replaying the saved path and controller.')
+        threading.Thread(target=self.worker, args=(action, track, preset, laps, generator, settings),
+                         kwargs=dict(map_source=map_source, tuning=tuning, generated_path=generated_path),
                          daemon=True).start()
 
     def stop(self):
@@ -309,6 +510,19 @@ class RacingWindow:
     def poll(self):
         while not self.messages.empty():
             message = self.messages.get_nowait()
+            if isinstance(message, str) and message.startswith('{'):
+                try:
+                    data = json.loads(message)
+                    if data.get('stage') == 'best_path_progress':
+                        self.show_best_path(data)
+                        if data.get('estimated_lap_s') is not None:
+                            message = (f"Best validated path: estimated {data['estimated_lap_s']:.3f} s | "
+                                       f"{data['length_m']:.2f} m | clearance {data['clearance_m']:.3f} m | "
+                                       f"{data['elapsed_s']:.0f} s elapsed | {data['search_stage']}")
+                        else:
+                            message = 'Planning: validating initial path; no validated candidate yet.'
+                except (ValueError, KeyError, TypeError, OSError):
+                    pass
             if message is None:
                 self.busy = False
                 self.map_button.state(['!disabled'])
@@ -321,13 +535,39 @@ class RacingWindow:
             self.text.configure(state='disabled')
         self.root.after(100, self.poll)
 
+    def show_best_path(self, data):
+        from pathlib import PurePosixPath
+        if data.get('estimated_lap_s') is None:
+            self.best_summary.set('Validating the initial path…')
+            return
+        path = ROOT/str(PurePosixPath(data['checkpoint']).relative_to(BASE))
+        if ROOT.resolve() not in path.resolve().parents:
+            return
+        checkpoint = json.loads(path.read_text(encoding='utf-8'))
+        points = checkpoint['xy']
+        self.best_summary.set(f"Estimated lap: {data['estimated_lap_s']:.3f} s\n"
+                              f"Length: {data['length_m']:.2f} m\nClearance: {data['clearance_m']:.3f} m")
+        w, h = max(240, self.path_canvas.winfo_width()), max(160, self.path_canvas.winfo_height())
+        xs, ys = zip(*points)
+        scale = min((w-24)/max(max(xs)-min(xs), .01), (h-24)/max(max(ys)-min(ys), .01))
+        cx, cy = .5*(max(xs)+min(xs)), .5*(max(ys)+min(ys))
+        closed = points+[points[0]]
+        coordinates = [value for x, y in closed for value in (w/2+(x-cx)*scale, h/2-(y-cy)*scale)]
+        self.path_canvas.delete('all')
+        self.path_canvas.create_line(*coordinates, fill='#1768ad', width=2)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cli', choices=['map', 'run', 'stop', 'status', 'list'])
+    parser.add_argument('--cli', choices=['map', 'run', 'run-generated', 'plan', 'save-map', 'stop', 'status', 'list'])
+    parser.add_argument('--generated-path', default='')
+    parser.add_argument('--map-source', default='')
+    parser.add_argument('--tuning-json', default='{}')
     parser.add_argument('--track', default='track_2')
     parser.add_argument('--preset', default='13p26s_20261027')
     parser.add_argument('--laps', type=int, default=3)
+    for key, value in TIMEOUT_DEFAULTS.items():
+        parser.add_argument('--'+key.replace('_', '-'), type=float, default=value)
     parser.add_argument('--generator', choices=list(GENERATORS.values()), default='original')
     args = parser.parse_args()
     if args.cli:
@@ -336,7 +576,10 @@ def main():
                 row = json.loads(file.read_text())
                 print(f"{file.parent.name}: {row.get('track_id')} {row['best_unity_lap_s']:.4f} s")
         else:
-            execute(args.cli, args.track, args.preset, args.laps, generator=args.generator)
+            execute(args.cli, args.track, args.preset, args.laps, generator=args.generator,
+                    timeouts={key: getattr(args, key) for key in TIMEOUT_DEFAULTS},
+                    map_source=args.map_source, tuning=json.loads(args.tuning_json),
+                    generated_path=args.generated_path)
         return
     import tkinter as tk
     root = tk.Tk()

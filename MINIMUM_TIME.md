@@ -37,9 +37,12 @@ optimization dimension. Sparse body collocation guides the search; the dense
 validator remains the export gate. No simulator ground-truth position or
 track-specific coordinates enter the planner.
 
-The default soft search budget is 180 seconds, including the initial SQP phase;
-the initial feasible-line phase finishes before deadline checks interrupt direct
-search. The session's external planning timeout remains the hard limit. Offline
+The default soft search budget is 180 seconds, including the initial SQP phase.
+The SQP warm start, steering smoothing, knot refinement and direct search share
+the deadline. Expiration retains the best independently validated line. Individual
+solver calls are capped by the remaining budget and five seconds. The session's
+external planning timeout remains the hard limit, with 25 percent reserved for
+validation, artifact writing and plotting (up to a 180-second search by default). Offline
 `plan_lap_time --generator minimum_time` also accepts `--search-seconds`,
 `--iterations`, and `--target-lap` for a longer search or a different reporting
 target. Physical/controller limits still come from the supplied configuration.

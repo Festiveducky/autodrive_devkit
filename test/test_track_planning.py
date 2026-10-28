@@ -12,7 +12,9 @@ import numpy as np
 import osqp
 from PIL import Image
 
-from autodrive_roboracer.minimum_curvature import linearization, optimize_line, path_from_offsets
+from autodrive_roboracer.minimum_curvature import (
+    SeedFeasibilityError, linearization, optimize_line, path_from_offsets,
+)
 from autodrive_roboracer.track_geometry import (
     PlanningConfig, PeriodicPath, TrackMap, extract_corridor, self_intersects, validate_path,
     load_validated_path,
@@ -32,6 +34,90 @@ def circle(radius=3., count=64):
 
 
 class MapTests(unittest.TestCase):
+    def test_rejected_steps_get_three_fresh_bounded_qp_retries(self):
+        grid = ring()
+        reference = circle()
+        corridor = SimpleNamespace(reference=reference,
+            normals=(reference.points-[5., 5.])/3., left_width=np.ones(64), right_width=np.ones(64))
+        bad = SimpleNamespace(info=SimpleNamespace(status_val=1, status='solved'), x=np.full(64, 1000.))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.solve.return_value = bad
+            path, _, report = optimize_line(grid, corridor, PlanningConfig())
+        self.assertEqual(solver.return_value.solve.call_count, 4)
+        retries = [item for item in report['iterations'] if item['status'] == 'retry after rejected steps']
+        self.assertEqual([r['retry'] for r in retries], [1, 2, 3])
+        self.assertEqual([r['trust_region_m'] for r in retries], [.04, .02, .01])
+        self.assertIn('after 3 QP retries', report['termination'])
+        self.assertTrue(validate_path(grid, path, PlanningConfig())['valid'])
+
+    def test_expired_seed_budget_returns_only_a_valid_reference(self):
+        grid = ring()
+        reference = circle()
+        corridor = SimpleNamespace(reference=reference,
+            normals=(reference.points-[5., 5.])/3., left_width=np.ones(64), right_width=np.ones(64))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            path, _, report = optimize_line(grid, corridor, PlanningConfig(), max_seconds=1e-9)
+        solver.assert_not_called()
+        self.assertTrue(report['validation']['valid'])
+        self.assertTrue(report['fallback_used'])
+        np.testing.assert_array_equal(path.points, reference.points)
+
+    def test_failure_artifact_keeps_seed_solver_diagnostics_and_no_route(self):
+        grid = ring()
+        corridor = SimpleNamespace(reference=circle())
+        error = SeedFeasibilityError('unsafe reference cannot be a fallback',
+                                      dict(termination='QP failed', iterations=[dict(status='infeasible')]))
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('autodrive_roboracer.track_planning.TrackMap.load', return_value=grid), \
+                patch('autodrive_roboracer.track_planning.extract_corridor', return_value=corridor), \
+                patch('autodrive_roboracer.track_planning.optimize_line', side_effect=error):
+            output = Path(tmp)/'failed'
+            with self.assertRaises(SeedFeasibilityError):
+                generate('ignored.yaml', output, PlanningConfig())
+            report = json.loads((output/'failure.json').read_text())
+            self.assertEqual(report['diagnostics']['iterations'][0]['status'], 'infeasible')
+            self.assertFalse((output/'path.npz').exists())
+
+    def test_iteration_limited_qp_can_restore_steering_only_after_dense_validation(self):
+        grid = ring(inner=.05, outer=1.5)
+        reference = circle(radius=.5, count=32)
+        corridor = SimpleNamespace(
+            reference=reference, normals=(reference.points-[5., 5.])/.5,
+            left_width=np.full(32, 1.), right_width=np.full(32, .45))
+        real_solver = osqp.OSQP
+
+        class LimitedSolver:
+            def setup(self, **kwargs):
+                self.solver = real_solver()
+                self.solver.setup(**kwargs)
+            def solve(self, **kwargs):
+                result = self.solver.solve(**kwargs)
+                result.info.status_val = 7
+                result.info.status = 'maximum iterations reached'
+                return result
+
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP', LimitedSolver):
+            path, _, report = optimize_line(grid, corridor, PlanningConfig())
+        self.assertTrue(report['validation']['valid'])
+        self.assertTrue(validate_path(grid, path, PlanningConfig())['valid'])
+        self.assertTrue(report['feasibility_restored'])
+        self.assertTrue(any(item.get('qp_status') == 'maximum iterations reached'
+                            for item in report['iterations']))
+
+    def test_iteration_limited_bad_proposal_cannot_escape_export_gates(self):
+        grid = ring(inner=.05, outer=1.5)
+        reference = circle(radius=.5, count=32)
+        corridor = SimpleNamespace(
+            reference=reference, normals=(reference.points-[5., 5.])/.5,
+            left_width=np.full(32, 1.), right_width=np.full(32, .45))
+        bad = SimpleNamespace(info=SimpleNamespace(status_val=7, status='maximum iterations reached'),
+                              x=np.full(32, 1000.))
+        with patch('autodrive_roboracer.minimum_curvature.osqp.OSQP') as solver:
+            solver.return_value.solve.return_value = bad
+            with self.assertRaisesRegex(ValueError, 'unsafe reference cannot be a fallback') as failure:
+                optimize_line(grid, corridor, PlanningConfig())
+        self.assertIn('last_private_validation', failure.exception.diagnostics)
+
     def test_footprint_restoration_can_increase_curvature_to_become_feasible(self):
         grid = ring()
         reference = circle(radius=3.6)

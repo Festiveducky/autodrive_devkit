@@ -20,6 +20,7 @@ class SpeedLimits:
     steering_rate: float = None
     wheelbase: float = .33
     strategy: str = 'original'
+    maximum_turn_speed: float = None
 
     def __post_init__(self):
         if self.strategy not in ('original', 'straight_sprint', 'minimum_time'):
@@ -37,6 +38,11 @@ def speed_profile(s, curvature, length, limits):
     ds = np.diff(np.r_[s, length])
     lateral = min(limits.lateral_acceleration, limits.friction*9.81*limits.grip_fraction)
     v = np.minimum(limits.maximum, np.sqrt(lateral/np.maximum(np.abs(curvature), 1e-6)))
+    if limits.maximum_turn_speed is not None:
+        # Treat bends of radius <=20 m as turns; straight spline noise must not
+        # impose the corner cap on an entire straight. Existing envelopes still
+        # enforce grip, braking, and steering rate on both sides of this cap.
+        v = np.where(abs(np.asarray(curvature)) >= .05, np.minimum(v, limits.maximum_turn_speed), v)
     if limits.steering_rate is not None:
         # delta=atan(L*kappa), d(delta)/dt=v*d(delta)/ds. Bound both
         # endpoints of every periodic segment before the existing acceleration

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import math
+import json
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,9 @@ from scipy.interpolate import CubicSpline, splprep, splev
 from scipy.spatial import cKDTree
 from skimage.measure import find_contours
 import yaml
+import time
+
+from autodrive_roboracer.planning_diagnostics import announce, validation_details
 
 
 @dataclass
@@ -285,7 +289,10 @@ def _cross(u, v):
     return u[0]*v[1]-u[1]*v[0]
 
 
-def validate_path(grid, path, config, require_steering=True):
+def validate_path(grid, path, config, require_steering=True, debug_label=None):
+    started = time.monotonic()
+    if debug_label is not None:
+        announce('path_validation', 'started', check=debug_label, require_steering=require_steering)
     # Parameter spacing is not arc length for an offset curve; oversample based on speed.
     probe = np.linspace(0, path.period, len(path.points)*5, endpoint=False)
     max_speed = float(path.evaluate(probe)[3].max())
@@ -294,6 +301,9 @@ def validate_path(grid, path, config, require_steering=True):
     points, heading, curvature, _ = path.evaluate(t)
     footprints = footprint_world(points, heading, footprint_offsets(config, dense=True))
     distances = grid.clearance(footprints)
+    if debug_label is not None:
+        announce('path_validation', 'footprint_checked', check=debug_label, samples=count,
+                 elapsed_s=time.monotonic()-started, minimum_clearance_m=float(distances.min()))
     minimum = float(distances.min())
     # Feed the actually limiting dense body samples back into the next QP.
     offsets = footprint_offsets(config, dense=True)
@@ -318,7 +328,17 @@ def validate_path(grid, path, config, require_steering=True):
               'peak_curvature_per_m': peak, 'curvature_limit_per_m': config.curvature_limit,
               'steering_valid': steering_ok, 'seam_error': seam, 'dense_samples': count}
     result['critical_footprints'] = critical
+    if debug_label is not None:
+        announce('path_validation', 'completed', check=debug_label,
+                 elapsed_s=time.monotonic()-started, **validation_details(result))
     return result
+
+
+def stored_planning_config(filename):
+    """Restore the margins that accompany a route; older artifacts use defaults."""
+    with np.load(filename, allow_pickle=False) as data:
+        return (PlanningConfig(**json.loads(str(data['validation_config'])))
+                if 'validation_config' in data else PlanningConfig())
 
 
 def load_validated_path(filename, grid, config):

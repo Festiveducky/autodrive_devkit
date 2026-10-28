@@ -191,13 +191,16 @@ def freeze(library, track, source, map_file, route, controller, parameters,
                     ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     # Exact velocity envelope, validated against the copied map and copied curve.
     grid = TrackMap.load(staging/'map'/map_file.name)
-    path = load_validated_path(staging/'route/path.npz', grid, PlanningConfig())
+    from autodrive_roboracer.track_geometry import stored_planning_config
+    path = load_validated_path(staging/'route/path.npz', grid,
+                               stored_planning_config(staging/'route/path.npz'))
     limits = SpeedLimits(maximum=float(pace), friction=values['friction'],
                          grip_fraction=values['grip_fraction'],
                          lateral_acceleration=values['lateral_acceleration'],
                          acceleration=values['acceleration'],
                          deceleration=values['coast_deceleration'],
                          steering_rate=values['steering_rate'],
+                         maximum_turn_speed=values.get('maximum_turn_speed'),
                          wheelbase=values['lf']+values['lr'],
                          strategy=values.get('speed_profile_strategy', 'original'))
     reference = RacingReference(path, limits)
@@ -256,8 +259,16 @@ def save_session_best(run, library, track):
     events = [json.loads(line) for line in (run/'session.jsonl').read_text().splitlines()]
     if events[-1]['phase'] != 'finished':
         raise ValueError('Only a normally finished session can be promoted')
-    planning = next(e for e in events if e['phase'] == 'planning')
-    start = next(e for e in events if e['phase'] == 'mapping')
+    generated = run/'generated_run.json'
+    if generated.exists():
+        record = json.loads(generated.read_text())
+        if record['track_id'] != track:
+            raise ValueError('Generated run track does not match the archive track')
+        map_file, initial_pose = record['map_file'], record['initial_pose']
+    else:
+        planning = next(e for e in events if e['phase'] == 'planning')
+        start = next(e for e in events if e['phase'] == 'mapping')
+        map_file, initial_pose = planning['map_prefix']+'.yaml', start['initial_pose']
     import yaml
     frontend = yaml.safe_load((run/'frontend_parameters.yaml').read_text())
     conversion = next(iter(frontend.values()))['ros__parameters']['meters_per_encoder_unit']
@@ -280,10 +291,11 @@ def save_session_best(run, library, track):
     drivers = sorted(run.glob('driver*_parameters.yaml'), key=lambda p: p.stat().st_mtime_ns)
     if (run/'slam_parameters.yaml').exists():
         parameters['slam'] = run/'slam_parameters.yaml'
-    parameters['mapping_driver'] = drivers[0]
-    final = freeze(library, track, run, planning['map_prefix']+'.yaml', run/'racing_line',
-                   drivers[-1], parameters, start['initial_pose'], candidate['pace_m_s'],
+    if not generated.exists():
+        parameters['mapping_driver'] = drivers[0]
+    final = freeze(library, track, run, map_file, run/'racing_line',
+                   drivers[-1], parameters, initial_pose, candidate['pace_m_s'],
                    conversion, candidate['lap_s'],
                    evidence=[run/'session.jsonl', run/'evaluation.jsonl',
-                             run/'best_candidate.json'])
+                             run/'best_candidate.json', run/'generated_run.json'])
     return dict(saved=True, preset=str(final), lap_s=candidate['lap_s'])

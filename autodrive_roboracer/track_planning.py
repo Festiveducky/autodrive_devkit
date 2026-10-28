@@ -9,6 +9,7 @@ import numpy as np
 import yaml
 
 from autodrive_roboracer.minimum_curvature import optimize_line
+from autodrive_roboracer.planning_diagnostics import announce, checking
 from autodrive_roboracer.track_geometry import (
     PlanningConfig, TrackMap, extract_corridor,
     footprint_world, validate_path,
@@ -115,15 +116,18 @@ def plot_outputs(grid, corridor, path, config, root, optimized=True):
     plt.close(fig)
 
 
-def generate(map_file, output, config, clockwise=True, start=(0., 0.), corridor_only=False):
+def generate(map_file, output, config, clockwise=True, start=(0., 0.), corridor_only=False,
+             max_seconds=60., candidate_score=None):
     root = Path(output).expanduser().resolve()
     if root.exists() and any(root.iterdir()):
         raise ValueError('output directory must be new or empty; preserve previous evidence')
     root.mkdir(parents=True, exist_ok=True)
     try:
-        grid = TrackMap.load(map_file)
-        corridor = extract_corridor(grid, config, clockwise, np.array(start))
-        reference_validation = validate_path(grid, corridor.reference, config)
+        with checking('corridor extraction'):
+            grid = TrackMap.load(map_file)
+            corridor = extract_corridor(grid, config, clockwise, np.array(start))
+        reference_validation = validate_path(grid, corridor.reference, config,
+                                             debug_label='extracted reference')
         if corridor_only:
             if not reference_validation['valid']:
                 raise ValueError('reference does not pass footprint/steering validation')
@@ -132,7 +136,14 @@ def generate(map_file, output, config, clockwise=True, start=(0., 0.), corridor_
                       'fallback_used': False, 'improvement_fraction': 0.,
                       'validation': reference_validation}
         else:
-            line, alpha, report = optimize_line(grid, corridor, config)
+            line, alpha, report = optimize_line(grid, corridor, config, max_seconds=max_seconds,
+                                                candidate_score=candidate_score)
+        with checking('final geometric route check'):
+            final_validation = validate_path(grid, line, config, debug_label='final geometric route')
+            if not final_validation['valid']:
+                raise ValueError('final geometric route failed independent validation')
+            report['validation'] = final_validation
+        announce('geometry_outputs', 'writing', output=str(root))
         s, points, heading, curvature, length = arc_samples(line)
         # Geometry interfaces carry no invented speed field.
         np.savez_compressed(root/'corridor.npz', schema_version=1, frame='map',
@@ -161,14 +172,18 @@ def generate(map_file, output, config, clockwise=True, start=(0., 0.), corridor_
                           corridor.left_width+corridor.right_width)),
                       simulator_tracking_validated=False, speed_profile_available=False)
         (root/'report.json').write_text(json.dumps(report, indent=2, allow_nan=False)+'\n')
-        plot_outputs(grid, corridor, line, config, root,
-                     report['optimized'] or report.get('feasibility_restored', False))
+        with checking('geometry preview plots'):
+            plot_outputs(grid, corridor, line, config, root,
+                         report['optimized'] or report.get('feasibility_restored', False))
+        announce('geometry_outputs', 'completed', output=str(root))
         return report
     except Exception as exc:
         # Failure is visible, and no partially generated path is advertised as validated.
         for name in ('path.npz', 'path.csv', 'corridor.npz', 'report.json'):
             (root/name).unlink(missing_ok=True)
         failure = {'valid': False, 'reason': str(exc), 'configuration': asdict(config)}
+        if hasattr(exc, 'diagnostics'):
+            failure['diagnostics'] = exc.diagnostics
         (root/'failure.json').write_text(json.dumps(failure, indent=2)+'\n')
         raise
 

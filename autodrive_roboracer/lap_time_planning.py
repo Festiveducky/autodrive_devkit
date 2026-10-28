@@ -18,11 +18,13 @@ from autodrive_roboracer.minimum_curvature import path_from_offsets
 from autodrive_roboracer.lap_time_sqp import optimize_time_line, timed_path
 from autodrive_roboracer.racing_reference import SpeedLimits
 from autodrive_roboracer.track_geometry import (
-    PeriodicPath, PlanningConfig, TrackCorridor, TrackMap, load_validated_path,
+    PeriodicPath, PlanningConfig, TrackCorridor, TrackMap, load_validated_path, validate_path,
 )
 from autodrive_roboracer.track_planning import arc_samples
 from autodrive_roboracer.straight_sprint import straight_metrics
 from autodrive_roboracer.minimum_time import optimize_minimum_time
+from autodrive_roboracer.planning_progress import PlanningProgress
+from autodrive_roboracer.planning_diagnostics import announce, checking
 
 
 def main():
@@ -35,6 +37,7 @@ def main():
     parser.add_argument('--generator', choices=['original', 'straight_sprint', 'minimum_time'],
                         default='original')
     parser.add_argument('--search-seconds', type=float, default=180.)
+    parser.add_argument('--progress-interval', type=float, default=10.)
     parser.add_argument('--target-lap', type=float, default=6.5,
                         help='Reporting target only; never changes physical constraints')
     parser.add_argument('--steering-rate-fraction', type=float, default=1.)
@@ -47,7 +50,8 @@ def main():
     source = Path(args.baseline_directory)
     with np.load(source/'path.npz', allow_pickle=False) as d:
         vehicle = PlanningConfig(**json.loads(str(d['validation_config'])))
-    baseline = load_validated_path(source/'path.npz', grid, vehicle)
+    with checking('input route validation'):
+        baseline = load_validated_path(source/'path.npz', grid, vehicle)
     with np.load(source/'corridor.npz', allow_pickle=False) as d:
         corridor_data = {key: d[key].copy() for key in d.files}
         if (str(d['map_sha256']) != grid.source_hash or int(d['schema_version']) != 1
@@ -68,17 +72,27 @@ def main():
                          lateral_acceleration=p['lateral_acceleration'],
                          acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
                          steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase,
+                         maximum_turn_speed=p.get('maximum_turn_speed'),
                          strategy=args.generator)
-    if args.generator == 'minimum_time':
-        line, alpha, report = optimize_minimum_time(
-            grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
-            max_iterations=args.iterations, max_seconds=args.search_seconds,
-            target_lap_s=args.target_lap)
-    else:
-        line, alpha, report = optimize_time_line(
-            grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
-            max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction,
-            straight_sprint=args.generator == 'straight_sprint')
+    print(json.dumps(dict(stage='optimizing', generator=args.generator,
+                          search_budget_seconds=args.search_seconds)), flush=True)
+    with PlanningProgress(root, args.progress_interval, args.generator) as progress:
+        if args.generator == 'minimum_time':
+            line, alpha, report = optimize_minimum_time(
+                grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
+                max_iterations=args.iterations, max_seconds=args.search_seconds,
+                target_lap_s=args.target_lap, progress=progress)
+        else:
+            line, alpha, report = optimize_time_line(
+                grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
+                max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction,
+                straight_sprint=args.generator == 'straight_sprint', max_seconds=args.search_seconds,
+                progress=progress)
+    with checking('final racing route validation'):
+        final_check = validate_path(grid, line, vehicle, debug_label='final racing route')
+        if not final_check['valid']:
+            raise ValueError('final racing route failed independent validation')
+    announce('racing_outputs', 'writing', output=str(root))
     s, points, heading, curvature, length = arc_samples(line)
     np.savez_compressed(root/'path.npz', schema_version=1, frame='map', validated=True,
                         map_sha256=grid.source_hash, validation_config=json.dumps(asdict(vehicle)),
@@ -107,7 +121,10 @@ def main():
     controller = yaml.safe_load(Path(args.controller_config).read_text())
     controller['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = args.generator
     (root/'controller_config.yaml').write_text(yaml.safe_dump(controller))
-    plot_comparison(grid, corridor, baseline, line, limits, root)
+    announce('racing_outputs', 'files_written', output=str(root))
+    with checking('racing comparison plots'):
+        plot_comparison(grid, corridor, baseline, line, limits, root)
+    announce('racing_outputs', 'completed', output=str(root))
     print(json.dumps({k: report[k] for k in (
         'optimized', 'baseline_estimated_lap_s', 'estimated_lap_s', 'validation')}, indent=2))
 

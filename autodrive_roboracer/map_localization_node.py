@@ -120,6 +120,7 @@ class MapLocalizationNode(Node):
                                 'condition': result.condition,
                                 'partial_geometry': result.partial_geometry,
                                 'normal_diversity': result.normal_diversity,
+                                'normal_diversity_threshold': self.localizer.normal_diversity_threshold,
                                 'at_search_bound': result.at_search_bound,
                                 'distance_since_full_match_m': self.localizer.partial_distance,
                                 'longitudinal_search_radius_m':

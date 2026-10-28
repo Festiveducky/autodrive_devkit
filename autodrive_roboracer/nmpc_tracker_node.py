@@ -57,6 +57,7 @@ class NMPCTrackerNode(Node):
                             'continuous_speed_control': False,
                             'speed_throttle_fall_rate': .1,
                             'speed_profile_strategy': 'original',
+                            'maximum_turn_speed': 12.,
                             'speed_reference_preview': 0.0}.items():
             self.declare_parameter(name, value)
         defaults = MPCConfig()
@@ -76,7 +77,8 @@ class NMPCTrackerNode(Node):
         self.motion_source = 'wheel'
         self.map_file = str(self.get_parameter('map_file').value)
         self.path_file = str(self.get_parameter('path_file').value)
-        self.vehicle = PlanningConfig()
+        from autodrive_roboracer.track_geometry import stored_planning_config
+        self.vehicle = stored_planning_config(self.path_file)
         self.preferred_margin, self.hard_margin = tracking_margins(self.vehicle, self.config)
         if (abs(self.config.lf+self.config.lr-self.vehicle.wheelbase) > 1e-6
                 or self.config.steering_limit > self.vehicle.max_steering_angle):
@@ -89,6 +91,7 @@ class NMPCTrackerNode(Node):
             lateral_acceleration=self.config.lateral_acceleration,
             acceleration=self.config.acceleration, deceleration=self.config.coast_deceleration,
             steering_rate=self.config.steering_rate,
+            maximum_turn_speed=float(self.get_parameter('maximum_turn_speed').value),
             wheelbase=self.config.lf+self.config.lr,
             strategy=str(self.get_parameter('speed_profile_strategy').value)))
         # Calculate once. Raising pace beyond this value cannot improve this

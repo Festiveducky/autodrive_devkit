@@ -279,6 +279,45 @@ class StaticMapMatchingTests(unittest.TestCase):
             self.assertEqual(result.valid, index == 3, result.reason)
         np.testing.assert_allclose(result.motion, truth, atol=.02)
 
+    def test_borderline_wall_diversity_cannot_clear_an_established_weak_axis(self):
+        from autodrive_roboracer.local_odometry import compose, rotation
+
+        class LegacyMatcher(StaticMapMatcher):
+            # Reproduce the pre-fix behavior: one threshold for entry and exit.
+            def match(self, *args, minimum_normal_diversity=None, **kwargs):
+                return super().match(*args, **kwargs)
+
+        x = np.linspace(-3., 3., 150)
+        points = np.vstack((np.c_[x, np.ones(150)], np.c_[x, -np.ones(150)]))
+        rows, cols = np.mgrid[:120, :400]
+        xx, yy = (cols+.5)*.05-10., (rows+.5)*.05-3.
+        for angle in (0., .7):
+            transform = np.array([4., -7., angle])
+            origin = compose(transform, [-10., -3., 0.])
+            flat = TrackMap(abs(yy) < 1., .05, origin)
+            # Small SLAM/raster wall ripples create 2-5% normal diversity.
+            # They must not act as reliable along-track landmarks when the
+            # physical scan still contains only parallel straight walls.
+            rippled = TrackMap(abs(yy-.06*np.sin(3*xx)) < 1., .05, origin)
+            current = MapLocalizer(StaticMapMatcher(flat), transform, allow_partial=True)
+            legacy = MapLocalizer(StaticMapMatcher(flat), transform, allow_partial=True)
+            self.assertTrue(current.update(points, transform).partial_geometry)
+            self.assertTrue(legacy.update(points, transform).partial_geometry)
+            current.matcher = StaticMapMatcher(rippled)
+            legacy.matcher = LegacyMatcher(rippled)
+            for i in range(1, 31):
+                prior = compose(transform, [i*.05, 0., 0.])
+                result = current.update(points, prior)
+                old = legacy.update(points, prior)
+                self.assertTrue(result.valid, result.reason)
+                self.assertTrue(result.partial_geometry)
+            local_result = rotation(angle).T@(result.motion[:2]-transform[:2])
+            local_old = rotation(angle).T@(old.motion[:2]-transform[:2])
+            self.assertAlmostEqual(local_result[0], 1.5, delta=.01)
+            self.assertLess(local_old[0], .2)
+            self.assertGreater(current.partial_distance, 1.4)
+            self.assertAlmostEqual(current.normal_diversity_threshold, .05)
+
     def test_repeated_packet_does_not_confirm_a_large_correction(self):
         estimator = MapLocalizer(self.matcher, [0., 0., 0.])
         estimator.update(points_at(np.zeros(3)), np.zeros(3))

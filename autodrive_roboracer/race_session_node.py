@@ -29,6 +29,9 @@ from autodrive_roboracer.race_workflow import (
 )
 from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap
 from autodrive_roboracer.track_planning import generate
+from autodrive_roboracer.lap_time_sqp import controller_seed_scorer
+from autodrive_roboracer.planning_diagnostics import run_planner_logged
+from autodrive_roboracer.planning_settings import TUNING_DEFAULTS, session_vehicle, tune_controller
 from autodrive_roboracer.race_records import CleanLapBest
 from autodrive_roboracer.mapping_handoff import rear_axle_pose, parking_steering, HandoffBudget
 
@@ -41,12 +44,15 @@ class RaceSession(Node):
         share = Path(get_package_share_directory('autodrive_roboracer'))
         defaults = dict(output_dir=str(Path.home()/'roboracer_sessions'/str(time.time_ns())),
                         calibration_file=str(share/'config/encoder_calibration.json'),
+                        generated_directory='',
                         racing_config=str(share/'config/racing_combined.yaml'),
                         meters_per_encoder_unit=0.,
                         mapping_speed=1.5, initial_pace=2., maximum_pace=12.,
                         pace_mode='full', race_laps=3, mapping_timeout=300., planning_timeout=240.,
+                        planning_search_seconds=180., planning_progress_interval=10.,
                         track_id='new_track', auto_save_best=True, path_generator='original',
                         preset_library='/home/autodrive_devkit/src/autodrive_devkit/saved_profiles')
+        defaults.update({'planning_'+key: value for key, value in TUNING_DEFAULTS.items()})
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.options = {key: self.get_parameter(key).value for key in defaults}
@@ -58,6 +64,7 @@ class RaceSession(Node):
         # Mapping selects a new strategy. Saved replay configs are keyed by
         # the launched node name and must retain their archived strategy.
         if 'nmpc_tracker' in racing:
+            tune_controller(racing, {key: self.options['planning_'+key] for key in TUNING_DEFAULTS})
             racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
                 'path_generator']
         elif 'race_driver' not in racing or 'ros__parameters' not in racing['race_driver']:
@@ -65,7 +72,7 @@ class RaceSession(Node):
         effective = self.root/'selected_controller.yaml'
         effective.write_text(yaml.safe_dump(racing))
         self.options['racing_config'] = str(effective)
-        vehicle = PlanningConfig()
+        vehicle = session_vehicle(self.options)
         controller_values = next(iter(racing.values()))['ros__parameters']
         slack = float(controller_values.get('clearance_slack_max', 0.))
         if not 0 <= slack <= vehicle.localization_margin:
@@ -166,9 +173,9 @@ class RaceSession(Node):
             return False
         control = self.values['mapping_control']
         result = coasting_handoff(
-            self.handoff_grid, rear_axle_pose(self.pose(), PlanningConfig()),
+            self.handoff_grid, rear_axle_pose(self.pose(), session_vehicle(self.options)),
             max(0., self.speed, control['speed_m_s']),
-            control['steering'], PlanningConfig(),
+            control['steering'], session_vehicle(self.options),
             deceleration=self.mapping_limits['coast_deceleration'],
             latency=self.mapping_limits['latency'])
         self.values['handoff'] = result
@@ -186,7 +193,7 @@ class RaceSession(Node):
             if (not self.fresh('velocity') or time.monotonic()-self.map_receipt > 2.
                     or not self.fresh('mapping_control')):
                 return False
-            proposal = parking_steering(self.handoff_grid, self.pose(), PlanningConfig())
+            proposal = parking_steering(self.handoff_grid, self.pose(), session_vehicle(self.options))
             if proposal is not None:
                 self.handoff_steering_pub.publish(Float32(data=proposal['steering']))
             return (proposal is not None and abs(self.speed) <= .4
@@ -303,6 +310,8 @@ class RaceSession(Node):
                        planar(self.tf.lookup_transform('odom', 'roboracer_1', rclpy.time.Time())))
 
     def run(self):
+        if self.options.get('generated_directory'):
+            return RaceSession.run_generated(self)
         # Refuse to coexist with another stack; never kill an unrelated launch here.
         existing = set(self.get_node_names()) & {
             'autodrive_bridge', 'local_odometry_node', 'race_driver', 'nmpc_tracker',
@@ -321,21 +330,7 @@ class RaceSession(Node):
                 raise ValueError(key+' does not exist')
         pace = PaceProgress(self.options['initial_pace'], self.options['maximum_pace'])
         common = {'use_sim_time': True}
-        self.start('bridge', 'autodrive_roboracer', 'autodrive_bridge', 'autodrive_bridge',
-                   parameters=dict(publish_world_tf=False, publish_wheel_tf=False,
-                                   publish_camera_images=False, use_simulator_clock=True,
-                                   command_owner='/race_driver'))
-        self.start('frontend', 'autodrive_roboracer', 'local_odometry_node', 'local_odometry_node',
-                   parameters=dict(common, output_dir=str(self.root/'odometry'),
-                                   refine_encoder_scale=False,
-                                   allow_partial_geometry=True,
-                                   meters_per_encoder_unit=conversion,
-                                   encoder_calibration_file=(
-                                       '' if conversion else self.options['calibration_file'])))
-        self.start('ekf', 'robot_localization', 'ekf_node', 'local_odometry_ekf',
-                   self.share/'config/local_odometry_ekf.yaml', common,
-                   [('odometry/filtered', '/local_odometry/filtered'),
-                    ('set_pose', '/local_odometry/set_pose')])
+        RaceSession.start_inputs(self, conversion, common)
         self.start('slam', 'slam_toolbox', 'async_slam_toolbox_node', 'slam_toolbox',
                    self.share/'config/slam_mapping.yaml', common)
         self.start('monitor', 'autodrive_roboracer', 'mapping_session_node', 'mapping_session',
@@ -399,18 +394,72 @@ class RaceSession(Node):
         self.stop('slam')
         (self.root/'mapping_traversal.json').write_text(json.dumps(loop.points))
         baseline = self.root/'minimum_curvature'
-        generate(prefix+'.yaml', baseline, PlanningConfig(), clockwise=loop.clockwise,
-                 start=initial[:2])
+        workspace = Path(self.options.get('preset_library', str(self.root.parent.parent/'saved_profiles'))).parent
+        if (self.root/'session.jsonl').exists() and workspace in self.root.parents:
+            from autodrive_roboracer.map_library import save_map
+            save_map(workspace, str(self.root.relative_to(workspace)))
+        generate(prefix+'.yaml', baseline, session_vehicle(self.options), clockwise=loop.clockwise,
+                 start=initial[:2], max_seconds=max(1., .25*self.options['planning_timeout']),
+                 candidate_score=controller_seed_scorer(self.options['racing_config'],
+                                                        self.options['path_generator']))
         # Run the time optimizer once, while stationary. Failures remain stopped.
         command = [str(Path(get_package_prefix('autodrive_roboracer'))/'lib' /
                        'autodrive_roboracer/plan_lap_time'), '--map', prefix+'.yaml',
                    '--baseline-directory', str(baseline), '--controller-config',
                    self.options['racing_config'], '--output', str(self.root/'racing_line'),
                    '--iterations', '30', '--steering-rate-fraction', '1.0',
-                   '--generator', self.options['path_generator']]
+                   '--generator', self.options['path_generator'], '--search-seconds',
+                   str(max(.1, min(self.options.get('planning_search_seconds', 180.),
+                                   .75*self.options['planning_timeout']))),
+                   '--progress-interval', str(self.options.get('planning_progress_interval', 10.))]
         with (self.root/'planning.log').open('x') as log:
-            subprocess.run(command, check=True, timeout=self.options['planning_timeout'],
-                           stdout=log, stderr=subprocess.STDOUT)
+            run_planner_logged(command, log, timeout=self.options['planning_timeout'])
+        RaceSession.race_route(self, prefix, initial, pace, pace_mode)
+
+    def run_generated(self):
+        from autodrive_roboracer.generated_replay import load_generated, snapshot_generated
+        workspace = Path(self.options['preset_library']).parent
+        record = load_generated(workspace, self.options['generated_directory'], self.options['track_id'])
+        existing = set(self.get_node_names()) & {
+            'autodrive_bridge', 'local_odometry_node', 'race_driver', 'nmpc_tracker',
+            'mapping_controller', 'slam_toolbox', 'map_localization'}
+        if existing:
+            raise RuntimeError('stop the existing stack before starting: '+str(sorted(existing)))
+        snapshot = snapshot_generated(workspace, record, self.root)
+        self.record('generated_path_loaded', source=record['directory'], map_id=record['map_id'],
+                    path_generator=record['generator'], initial_pose=record['initial_pose'])
+        RaceSession.start_inputs(self, record['meters_per_encoder_unit'], {'use_sim_time': True})
+        pace = PaceProgress(min(2., record['maximum_speed']), record['maximum_speed'])
+        try:
+            RaceSession.race_route(self, str(Path(snapshot['map_file']).with_suffix('')),
+                                   record['initial_pose'], pace, 'full', exact_profile=True)
+        except KeyboardInterrupt:
+            if self.phase != 'racing':
+                raise
+            self.enable('/nmpc', False)
+            self.wait(lambda: self.fresh('velocity') and abs(self.speed) < .1,
+                      15., 'final generated-path stop timed out', .8)
+            self.record('finished', completed_laps=pace.laps, pace=pace.pace, user_stopped=True)
+
+    def start_inputs(self, conversion, common):
+        self.start('bridge', 'autodrive_roboracer', 'autodrive_bridge', 'autodrive_bridge',
+                   parameters=dict(publish_world_tf=False, publish_wheel_tf=False,
+                                   publish_camera_images=False, use_simulator_clock=True,
+                                   command_owner='/race_driver'))
+        self.start('frontend', 'autodrive_roboracer', 'local_odometry_node', 'local_odometry_node',
+                   parameters=dict(common, output_dir=str(self.root/'odometry'),
+                                   refine_encoder_scale=False,
+                                   allow_partial_geometry=True,
+                                   meters_per_encoder_unit=conversion,
+                                   encoder_calibration_file=(
+                                       '' if conversion else self.options['calibration_file'])))
+        self.start('ekf', 'robot_localization', 'ekf_node', 'local_odometry_ekf',
+                   self.share/'config/local_odometry_ekf.yaml', common,
+                   [('odometry/filtered', '/local_odometry/filtered'),
+                    ('set_pose', '/local_odometry/set_pose')])
+
+    def race_route(self, prefix, initial, pace, pace_mode, exact_profile=False):
+        common = {'use_sim_time': True}
         self.start('localizer', 'autodrive_roboracer', 'map_localization_node', 'map_localization',
                    parameters=dict(common, map_file=prefix+'.yaml', initial_pose=initial,
                                    output_dir=str(self.root/'localization')))
@@ -429,17 +478,21 @@ class RaceSession(Node):
         self.record('localization_check', initial_pose=initial)
         self.wait(lambda: self.fresh('localization')
                   and self.values['localization'].get('valid', False)
-                  and self.fresh('control') and self.values['control'].get('input_ready', False),
-                  30., 'saved-map localization/tracker validation failed', .5)
+                  and self.fresh('control') and self.values['control'].get('input_ready', False)
+                  and (not exact_profile or (self.fresh('collisions') and self.fresh('lap_state')
+                       and self.fresh('velocity') and abs(self.speed) < .1)),
+                  180. if exact_profile else 30., 'saved-map localization/tracker validation failed', .5)
+        if exact_profile:
+            self.collision_start = self.values['collisions']
         peak = self.values.get('control', {}).get('unrestricted_profile_peak_m_s')
-        if peak is not None:
+        if peak is not None and not exact_profile:
             pace.limit_to_profile(peak)
             self.record('pace_limit', maximum_pace=pace.maximum,
                         unrestricted_profile_peak_m_s=peak)
         if pace_mode == 'full':
             if peak is None:
                 raise RuntimeError('full-speed mode requires the cached profile peak')
-            pace.pace = pace.maximum = min(pace.maximum, float(peak))
+            pace.pace = pace.maximum = (pace.maximum if exact_profile else min(pace.maximum, float(peak)))
             request = SetParameters.Request()
             request.parameters = [Parameter('pace', value=pace.pace).to_parameter_msg()]
             reply = self.call('/race_driver/set_parameters', SetParameters, request)

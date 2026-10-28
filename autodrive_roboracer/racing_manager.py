@@ -40,7 +40,7 @@ def stop():
 
 
 def command(mode, track, laps, preset, output, generator='original'):
-    if generator not in ('original', 'straight_sprint'):
+    if generator not in ('original', 'straight_sprint', 'minimum_time'):
         raise ValueError('unknown path generator')
     if laps < 0:
         raise ValueError('laps must be nonnegative')
@@ -64,7 +64,8 @@ def main():
     parser.add_argument('--track', default='track_2')
     parser.add_argument('--preset', default='13p26s_20261027')
     parser.add_argument('--laps', type=int, default=3)
-    parser.add_argument('--generator', choices=['original', 'straight_sprint'], default='original')
+    parser.add_argument('--generator', choices=['original', 'straight_sprint', 'minimum_time'],
+                        default='original')
     args = parser.parse_args()
     if args.action == 'stop':
         stop()

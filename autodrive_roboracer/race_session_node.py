@@ -48,7 +48,7 @@ class RaceSession(Node):
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.options = {key: self.get_parameter(key).value for key in defaults}
-        if self.options['path_generator'] not in ('original', 'straight_sprint'):
+        if self.options['path_generator'] not in ('original', 'straight_sprint', 'minimum_time'):
             raise ValueError('unknown path generator')
         self.root = Path(self.options['output_dir']).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=False)

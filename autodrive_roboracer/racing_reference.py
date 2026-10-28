@@ -22,7 +22,7 @@ class SpeedLimits:
     strategy: str = 'original'
 
     def __post_init__(self):
-        if self.strategy not in ('original', 'straight_sprint'):
+        if self.strategy not in ('original', 'straight_sprint', 'minimum_time'):
             raise ValueError('unknown velocity strategy')
         if any(not math.isfinite(v) or v <= 0 for key, v in vars(self).items()
                if v is not None and key != 'strategy'):
@@ -45,7 +45,7 @@ def speed_profile(s, curvature, length, limits):
         cap = limits.steering_rate*ds/np.maximum(abs(np.roll(delta, -1)-delta), 1e-12)
         v = np.minimum(v, np.minimum(cap, np.roll(cap, 1)))
     grip = limits.friction*9.81*limits.grip_fraction
-    if limits.strategy == 'straight_sprint':
+    if limits.strategy in ('straight_sprint', 'minimum_time'):
         return sprint_envelope(v, ds, curvature, grip, limits)
     for _ in range(2*n):
         old = v.copy()

@@ -22,6 +22,7 @@ from autodrive_roboracer.track_geometry import (
 )
 from autodrive_roboracer.track_planning import arc_samples
 from autodrive_roboracer.straight_sprint import straight_metrics
+from autodrive_roboracer.minimum_time import optimize_minimum_time
 
 
 def main():
@@ -31,7 +32,11 @@ def main():
     parser.add_argument('--controller-config', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--iterations', type=int, default=60)
-    parser.add_argument('--generator', choices=['original', 'straight_sprint'], default='original')
+    parser.add_argument('--generator', choices=['original', 'straight_sprint', 'minimum_time'],
+                        default='original')
+    parser.add_argument('--search-seconds', type=float, default=180.)
+    parser.add_argument('--target-lap', type=float, default=6.5,
+                        help='Reporting target only; never changes physical constraints')
     parser.add_argument('--steering-rate-fraction', type=float, default=1.)
     args = parser.parse_args()
     root = Path(args.output)
@@ -64,10 +69,16 @@ def main():
                          acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
                          steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase,
                          strategy=args.generator)
-    line, alpha, report = optimize_time_line(
-        grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
-        max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction,
-        straight_sprint=args.generator == 'straight_sprint')
+    if args.generator == 'minimum_time':
+        line, alpha, report = optimize_minimum_time(
+            grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
+            max_iterations=args.iterations, max_seconds=args.search_seconds,
+            target_lap_s=args.target_lap)
+    else:
+        line, alpha, report = optimize_time_line(
+            grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
+            max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction,
+            straight_sprint=args.generator == 'straight_sprint')
     s, points, heading, curvature, length = arc_samples(line)
     np.savez_compressed(root/'path.npz', schema_version=1, frame='map', validated=True,
                         map_sha256=grid.source_hash, validation_config=json.dumps(asdict(vehicle)),

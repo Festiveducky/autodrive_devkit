@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "preset": "track_2_7p6886s_20261028T015519Z",
-  "track_id": "track_2",
+  "track_id": "track_1",
   "frozen": true,
   "map_file": "map/track_1793152376832798085.yaml",
   "path_file": "route/path.npz",
@@ -16,7 +16,9 @@
   "best_unity_lap_s": 7.6886,
   "collisions": 0,
   "source_recording": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T015206_697247Z",
-  "notes": [],
+  "notes": [
+    "Reassigned from track track_2 to track_1."
+  ],
   "code_origin": "Python runtime frozen when this archive was created",
   "python": "3.10.12",
   "ros_distro": "humble",

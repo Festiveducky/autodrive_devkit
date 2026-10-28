@@ -51,7 +51,7 @@ def session(directory):
     return RaceSession, fake, order
 
 
-@pytest.mark.parametrize('generator', ['original', 'straight_sprint'])
+@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time'])
 def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, generator):
     cls, fake, order = session(tmp_path)
     fake.options['path_generator'] = generator

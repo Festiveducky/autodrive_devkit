@@ -60,6 +60,81 @@ def best_for_track(library, track):
     return min(rows, key=lambda p: p['best_unity_lap_s']) if rows else None
 
 
+def manage_saved_path(library, preset, *, track=None, delete=False, lock=None):
+    """Reassign one verified archive or remove it to a recoverable local trash.
+
+    IDs and driving assets stay unchanged. Share the launcher's ownership lock so
+    an archive cannot be edited while a launcher run is using or saving it.
+    """
+    library = Path(library).resolve()
+    safe_name(preset)
+    if (track is None and not delete) or (track is not None and delete):
+        raise ValueError('Choose either a destination track or delete')
+    if track is not None:
+        safe_name(track)
+    root = library/preset
+    if root.is_symlink() or root.resolve() != root or root.parent != library:
+        raise ValueError('saved path must be a direct library directory')
+    lock = Path(lock) if lock is not None else library.parent/'diagnostics/launcher_state.lock'
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise RuntimeError('Stop the active run and wait for it to finish before editing saved paths.')
+    try:
+        # The build wrapper only removes empty stale launcher locks. Keep this
+        # one nonempty until the edit finishes, including when no Docker PID exists.
+        (lock/'library_edit').write_text(str(os.getpid()))
+        verify(root)
+        manifest_file = root/'manifest.json'
+        original = manifest_file.read_bytes()
+        manifest = json.loads(original)
+        previous = manifest['track_id']
+        if delete:
+            trash = library/'.deleted'
+            if trash.resolve() != trash:
+                raise ValueError('saved-path trash must stay inside the library')
+            trash.mkdir(exist_ok=True)
+            destination = trash/(preset+'_'+uuid.uuid4().hex)
+            if destination.resolve().parent != trash:
+                raise ValueError('invalid saved-path trash destination')
+            root.rename(destination)
+            return dict(action='deleted', preset=preset, track=previous, trash=str(destination))
+        if previous == track:
+            return dict(action='unchanged', preset=preset, track=track)
+        manifest['track_id'] = track
+        manifest.setdefault('notes', []).append(f'Reassigned from track {previous} to {track}.')
+        updated = (json.dumps(manifest, indent=2)+'\n').encode('utf-8')
+        checksum_file = root/'SHA256SUMS'
+        checksum_before = checksum_file.read_bytes()
+        lines = checksum_before.decode('utf-8').splitlines()
+        matching = [i for i, line in enumerate(lines) if line.split('  ', 1)[1] == 'manifest.json']
+        if len(matching) != 1:
+            raise ValueError('archive must contain exactly one manifest checksum')
+        lines[matching[0]] = hashlib.sha256(updated).hexdigest()+'  manifest.json'
+
+        def atomic_write(file, data):
+            temporary = file.with_name('.'+file.name+'.'+uuid.uuid4().hex+'.tmp')
+            try:
+                temporary.write_bytes(data)
+                temporary.replace(file)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+        try:
+            atomic_write(manifest_file, updated)
+            atomic_write(checksum_file, ('\n'.join(lines)+'\n').encode('utf-8'))
+            verify(root)
+        except Exception:
+            atomic_write(manifest_file, original)
+            atomic_write(checksum_file, checksum_before)
+            raise
+        return dict(action='moved', preset=preset, previous_track=previous, track=track)
+    finally:
+        (lock/'library_edit').unlink(missing_ok=True)
+        lock.rmdir()
+
+
 def freeze(library, track, source, map_file, route, controller, parameters,
            initial_pose, pace, conversion, lap_s, evidence=(), name=None, notes=()):
     """Call only after disarming/stopping; stage then rename, never overwrite a record."""

@@ -1,0 +1,10 @@
+{"phase": "starting", "wall_time": 1793153736.502101, "options": {"output_dir": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T021535_687384Z", "calibration_file": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/encoder_calibration.json", "racing_config": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T021535_687384Z/selected_controller.yaml", "meters_per_encoder_unit": 0.059, "mapping_speed": 1.5, "initial_pace": 2.0, "maximum_pace": 12.0, "pace_mode": "full", "race_laps": 3, "mapping_timeout": 300.0, "planning_timeout": 240.0, "track_id": "track_2", "auto_save_best": true, "path_generator": "minimum_time", "preset_library": "/home/autodrive_devkit/src/autodrive_devkit/saved_profiles"}}
+{"phase": "waiting_for_connection", "wall_time": 1793153736.745242}
+{"phase": "mapping", "wall_time": 1793153741.6945908, "initial_pose": [4.997361166109911e-07, 1.8422700700666196e-08, 2.441637425576463e-08]}
+{"phase": "mapping_complete_waiting_for_coast", "wall_time": 1793153776.2960997, "mapped_distance_m": 26.85852956549864}
+{"phase": "coasting_before_planning", "wall_time": 1793153776.6184845, "mapped_distance_m": 27.151667329026}
+{"phase": "planning", "wall_time": 1793153780.9606311, "map_prefix": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T021535_687384Z/mapping/track_1793153778778901610", "initial_pose": [-0.13328096341961743, -0.3479503934543167, -0.07487775932360435], "clockwise": true, "path_generator": "minimum_time"}
+{"phase": "localization_check", "wall_time": 1793153989.1779258, "initial_pose": [-0.13328096341961743, -0.3479503934543167, -0.07487775932360435]}
+{"phase": "pace_limit", "wall_time": 1793153993.276552, "maximum_pace": 5.90526924870493, "unrestricted_profile_peak_m_s": 5.90526924870493}
+{"phase": "racing", "wall_time": 1793153993.8306317, "pace": 5.90526924870493, "pace_mode": "full"}
+{"phase": "finished", "wall_time": 1793154024.5416887, "completed_laps": 3, "pace": 5.90526924870493}

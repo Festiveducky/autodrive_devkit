@@ -1,0 +1,18 @@
+{
+  "stamp_s": 384.0439,
+  "mode": "mapping",
+  "tracking_valid": true,
+  "reason": "tracking",
+  "scan_map_agreement": 1.0,
+  "distance_traveled_m": 49.48456853921462,
+  "return_to_start_candidate": false,
+  "map_reviewed_complete": false,
+  "save_status": "pending: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T022656_494307Z/mapping/track_1793154479710614909",
+  "artifacts": {
+    ".posegraph": true,
+    ".data": true,
+    ".yaml": true,
+    ".pgm": true
+  },
+  "prefix": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T022656_494307Z/mapping/track_1793154479710614909"
+}

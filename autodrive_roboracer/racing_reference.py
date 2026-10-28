@@ -19,9 +19,13 @@ class SpeedLimits:
     deceleration: float = .25
     steering_rate: float = None
     wheelbase: float = .33
+    strategy: str = 'original'
 
     def __post_init__(self):
-        if any(not math.isfinite(v) or v <= 0 for v in vars(self).values() if v is not None):
+        if self.strategy not in ('original', 'straight_sprint'):
+            raise ValueError('unknown velocity strategy')
+        if any(not math.isfinite(v) or v <= 0 for key, v in vars(self).items()
+               if v is not None and key != 'strategy'):
             raise ValueError('speed limits must be positive and finite')
         if self.grip_fraction > 1 or self.maximum > 12:
             raise ValueError('unvalidated pace or grip fraction')
@@ -41,6 +45,8 @@ def speed_profile(s, curvature, length, limits):
         cap = limits.steering_rate*ds/np.maximum(abs(np.roll(delta, -1)-delta), 1e-12)
         v = np.minimum(v, np.minimum(cap, np.roll(cap, 1)))
     grip = limits.friction*9.81*limits.grip_fraction
+    if limits.strategy == 'straight_sprint':
+        return sprint_envelope(v, ds, curvature, grip, limits)
     for _ in range(2*n):
         old = v.copy()
         for i in range(n):
@@ -56,6 +62,35 @@ def speed_profile(s, curvature, length, limits):
         if np.max(np.abs(v-old)) < 1e-9:
             break
     return v
+
+
+def sprint_envelope(caps, ds, curvature, grip, limits):
+    """Largest periodic envelope under conservative segment friction circles.
+
+    Solve for the reachable endpoint speed jointly with its remaining grip.
+    Evaluating grip at an initially unattainable corner cap can otherwise discard
+    acceleration authority which becomes available at the reachable speed.
+    Both endpoints use the larger segment curvature, including the lap seam.
+    """
+    k = np.maximum(abs(curvature), abs(np.roll(curvature, -1)))
+    segment_cap = np.sqrt(grip/np.maximum(k, 1e-12))
+    v = np.minimum(caps, np.minimum(segment_cap, np.roll(segment_cap, 1)))
+    w = v*v
+
+    def reachable(u, distance, bend, acceleration):
+        a = 1+(2*distance*bend)**2
+        root = (u+2*distance*np.sqrt(np.maximum(0., a*grip**2-(bend*u)**2)))/a
+        return np.minimum(u+2*acceleration*distance, np.maximum(u, root))
+
+    for _ in range(2*len(w)):
+        old = w.copy()
+        forward = reachable(w, ds, k, limits.acceleration)
+        w = np.minimum(w, np.roll(forward, 1))
+        backward = reachable(np.roll(w, -1), ds, k, limits.deceleration)
+        w = np.minimum(w, backward)
+        if np.max(abs(w-old)) < 1e-10:
+            return np.sqrt(w)
+    raise ValueError('sprint velocity envelope did not converge')
 
 
 

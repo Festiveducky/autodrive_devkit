@@ -21,6 +21,7 @@ from autodrive_roboracer.track_geometry import (
     PeriodicPath, PlanningConfig, TrackCorridor, TrackMap, load_validated_path,
 )
 from autodrive_roboracer.track_planning import arc_samples
+from autodrive_roboracer.straight_sprint import straight_metrics
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
     parser.add_argument('--controller-config', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--iterations', type=int, default=60)
+    parser.add_argument('--generator', choices=['original', 'straight_sprint'], default='original')
     parser.add_argument('--steering-rate-fraction', type=float, default=1.)
     args = parser.parse_args()
     root = Path(args.output)
@@ -60,10 +62,12 @@ def main():
                          grip_fraction=p['grip_fraction'],
                          lateral_acceleration=p['lateral_acceleration'],
                          acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
-                         steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase)
+                         steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase,
+                         strategy=args.generator)
     line, alpha, report = optimize_time_line(
         grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
-        max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction)
+        max_iterations=args.iterations, steering_rate_fraction=args.steering_rate_fraction,
+        straight_sprint=args.generator == 'straight_sprint')
     s, points, heading, curvature, length = arc_samples(line)
     np.savez_compressed(root/'path.npz', schema_version=1, frame='map', validated=True,
                         map_sha256=grid.source_hash, validation_config=json.dumps(asdict(vehicle)),
@@ -72,20 +76,26 @@ def main():
     corridor_data['reference_knots'] = np.array(report['reference_knots'])
     np.savez_compressed(root/'corridor.npz', **corridor_data)
     _, (speed_s, speed_xy, _, speed_k, speed_v, speed_length) = timed_path(line, limits)
+    _, baseline_samples = timed_path(baseline, limits)
+    report['baseline_straights'] = straight_metrics(
+        baseline_samples[0], baseline_samples[3], baseline_samples[4], baseline_samples[5])
+    report['planned_straights'] = straight_metrics(speed_s, speed_k, speed_v, speed_length)
     np.savez_compressed(root/'speed_profile.npz', schema_version=1, frame='map',
                         map_sha256=grid.source_hash, s=speed_s, xy=speed_xy,
                         curvature=speed_k, velocity=speed_v, length=speed_length,
                         limits=json.dumps(asdict(limits)))
     np.savetxt(root/'path.csv', np.column_stack((s, points, heading, curvature)), delimiter=',',
                header='s_m,x_m,y_m,heading_rad,curvature_per_m', comments='')
-    report.update(path_length_m=length, configuration=asdict(vehicle),
+    report.update(generator=args.generator, path_length_m=length, configuration=asdict(vehicle),
                   source_map=str(Path(args.map).resolve()), map_sha256=grid.source_hash,
                   source_path_sha256=hashlib.sha256((source/'path.npz').read_bytes()).hexdigest(),
                   controller_config_sha256=hashlib.sha256(
                       Path(args.controller_config).read_bytes()).hexdigest(),
                   simulation_validated=False)
     (root/'report.json').write_text(json.dumps(report, indent=2)+'\n')
-    (root/'controller_config.yaml').write_bytes(Path(args.controller_config).read_bytes())
+    controller = yaml.safe_load(Path(args.controller_config).read_text())
+    controller['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = args.generator
+    (root/'controller_config.yaml').write_text(yaml.safe_dump(controller))
     plot_comparison(grid, corridor, baseline, line, limits, root)
     print(json.dumps({k: report[k] for k in (
         'optimized', 'baseline_estimated_lap_s', 'estimated_lap_s', 'validation')}, indent=2))

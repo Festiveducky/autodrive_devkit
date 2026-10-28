@@ -30,7 +30,7 @@ def timed_path(path, limits, spacing=.04):
 
 def optimize_time_line(grid, corridor, config, limits, initial_offsets,
                        steering_limit=.35, steering_rate=1., max_iterations=60,
-                       steering_rate_fraction=.5):
+                       steering_rate_fraction=.5, straight_sprint=False):
     if (not all(math.isfinite(v) and v > 0 for v in (steering_limit, steering_rate))
             or max_iterations < 1):
         raise ValueError('invalid timing planner settings')
@@ -85,6 +85,16 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
         raise ValueError('baseline violates consistent planning rate envelope')
     best_path, best_alpha = initial, alpha0.copy()
     best_time, best_validation = baseline, initial_validation
+    straight_weight = .03 if straight_sprint else 0.
+
+    def merit(curve, seconds):
+        if not straight_weight:
+            return seconds
+        distance, _, _, bend, total = arc_samples(curve, .08)
+        # A subquadratic turning cost encourages near-zero curvature over long
+        # runs, allowing turning to concentrate into smooth, constrained bends.
+        return seconds + straight_weight*float(np.sum(
+            np.diff(np.r_[distance, total])*np.log1p((bend/.1)**2)))
     history = []
     t = np.linspace(0., ref.period, max(128, 2*n), endpoint=False)
     m = len(t)
@@ -115,7 +125,13 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
             best_path, best_alpha = path, start.copy()
             best_time, best_validation = objective, validation
         alpha = start.copy()
+        time_polish = False
         for iteration in range(max_iterations):
+            # Explore straighter local basins first, then spend the remaining
+            # iterations purely on speed. A straightness preference must not
+            # prevent taking a faster exit once that basin has been reached.
+            straight_weight = (.03 if straight_sprint and not time_polish
+                               and iteration < max(1, max_iterations//2) else 0.)
             k, j, _, b, jyaw = linearization(corridor, alpha, t)
             points, heading, _, _ = path.evaluate(t)
             difference = np.roll(points, -1, axis=0)-points
@@ -142,6 +158,11 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
             h = sparse.block_diag((sparse.eye(n)*1e-3, speed_scale@h_w@speed_scale),
                                   format='csc')
             g = np.r_[jds.T@(2/(v+following)), w*g_speed]
+            if straight_weight:
+                weights = straight_weight*ds/(.1**2+k*k)
+                h += sparse.block_diag((sparse.csc_matrix(2*j.T@(weights[:, None]*j)),
+                                        sparse.csc_matrix((m, m))), format='csc')
+                g[:n] += 2*j.T@(weights*k)
 
             offsets = footprint_offsets(config)
             critical = validation['critical_footprints']
@@ -228,12 +249,13 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
                     if gain <= 1e-6:
                         continue
                 else:
-                    gain = objective-seconds
+                    gain = merit(path, objective)-merit(candidate, seconds)
                     if not good or gain <= 1e-6:
                         continue
                 alpha, path, validation, objective = candidate_alpha, candidate, valid, seconds
                 event = dict(seed=seed, iteration=iteration, estimated_lap_s=seconds,
                              phase='rate_restoration' if restoring else 'time_descent',
+                             straightness_weight=straight_weight,
                              step_scale=scale, qp_iterations=result.info.iter,
                              qp_status=result.info.status,
                              qp_seconds=result.info.run_time,
@@ -245,6 +267,9 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
                     best_time, best_validation = objective, validation
                 accepted = True
                 break
+            if (not accepted or gain < 1e-5) and straight_weight:
+                time_polish = True
+                continue
             if not accepted or gain < 1e-5:
                 break
     candidate, candidate_alpha, parameterized_corridor, knot_history = optimize_parameterization(
@@ -266,7 +291,8 @@ def optimize_time_line(grid, corridor, config, limits, initial_offsets,
         reference_knots = corridor.reference.knots
     improved = best_time < baseline-1e-4
     return best_path, best_alpha, dict(
-        planner='lap_time_lifted_sqp', optimized=improved, fallback_used=not improved,
+        planner='straight_line_sprint_sqp' if straight_sprint else 'lap_time_lifted_sqp',
+        optimized=improved, fallback_used=not improved,
         baseline_estimated_lap_s=baseline, estimated_lap_s=best_time,
         improvement_fraction=1-best_time/baseline, velocity_limits=asdict(limits),
         hardware_steering_rate_rad_s=hardware_rate,

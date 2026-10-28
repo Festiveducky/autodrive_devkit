@@ -43,13 +43,21 @@ class RaceSession(Node):
                         meters_per_encoder_unit=0.,
                         mapping_speed=1.5, initial_pace=2., maximum_pace=12.,
                         pace_mode='full', race_laps=3, mapping_timeout=300., planning_timeout=240.,
-                        track_id='new_track', auto_save_best=True,
+                        track_id='new_track', auto_save_best=True, path_generator='original',
                         preset_library='/home/autodrive_devkit/src/autodrive_devkit/saved_profiles')
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.options = {key: self.get_parameter(key).value for key in defaults}
+        if self.options['path_generator'] not in ('original', 'straight_sprint'):
+            raise ValueError('unknown path generator')
         self.root = Path(self.options['output_dir']).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=False)
+        racing = yaml.safe_load(Path(self.options['racing_config']).read_text())
+        racing['nmpc_tracker']['ros__parameters']['speed_profile_strategy'] = self.options[
+            'path_generator']
+        effective = self.root/'selected_controller.yaml'
+        effective.write_text(yaml.safe_dump(racing))
+        self.options['racing_config'] = str(effective)
         self.events = (self.root/'session.jsonl').open('x')
         self.evaluation = (self.root/'evaluation.jsonl').open('x')
         self.started = time.monotonic()
@@ -326,7 +334,7 @@ class RaceSession(Node):
             'saved draft: '), 40., 'map save failed or timed out')
         prefix = self.values['mapping']['save_status'].split('saved draft: ', 1)[1]
         self.record('planning', map_prefix=prefix, initial_pose=initial,
-                    clockwise=loop.clockwise)
+                    clockwise=loop.clockwise, path_generator=self.options['path_generator'])
         # Freeze the SLAM frame before planning; never reset the odometry origin.
         self.stop('monitor')
         self.stop('slam')
@@ -339,7 +347,8 @@ class RaceSession(Node):
                        'autodrive_roboracer/plan_lap_time'), '--map', prefix+'.yaml',
                    '--baseline-directory', str(baseline), '--controller-config',
                    self.options['racing_config'], '--output', str(self.root/'racing_line'),
-                   '--iterations', '30', '--steering-rate-fraction', '1.0']
+                   '--iterations', '30', '--steering-rate-fraction', '1.0',
+                   '--generator', self.options['path_generator']]
         with (self.root/'planning.log').open('x') as log:
             subprocess.run(command, check=True, timeout=self.options['planning_timeout'],
                            stdout=log, stderr=subprocess.STDOUT)

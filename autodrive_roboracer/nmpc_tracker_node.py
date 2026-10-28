@@ -56,6 +56,7 @@ class NMPCTrackerNode(Node):
                             'geometric_feedforward_multiplier': 1.0,
                             'continuous_speed_control': False,
                             'speed_throttle_fall_rate': .1,
+                            'speed_profile_strategy': 'original',
                             'speed_reference_preview': 0.0}.items():
             self.declare_parameter(name, value)
         defaults = MPCConfig()
@@ -88,7 +89,8 @@ class NMPCTrackerNode(Node):
             lateral_acceleration=self.config.lateral_acceleration,
             acceleration=self.config.acceleration, deceleration=self.config.coast_deceleration,
             steering_rate=self.config.steering_rate,
-            wheelbase=self.config.lf+self.config.lr))
+            wheelbase=self.config.lf+self.config.lr,
+            strategy=str(self.get_parameter('speed_profile_strategy').value)))
         # Calculate once. Raising pace beyond this value cannot improve this
         # route under the configured grip/acceleration/actuator envelope.
         self.unrestricted_profile_peak = float(np.max(speed_profile(

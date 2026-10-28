@@ -19,6 +19,8 @@ CONTAINER = 'roboracer-feature1-live'
 BASE = '/home/autodrive_devkit/src/autodrive_devkit'
 WRAPPER = BASE+'/scripts/racing_control.sh'
 ARCHIVE_SHA = '1a69a6db1473e4c2cabe34e3fd38186fcde3f5bacf00e5e9fcfa0b6b43263303'
+GENERATORS = {'Original (minimum curvature + lap time)': 'original',
+              'Straight-line sprint': 'straight_sprint'}
 
 
 def docker(*args):
@@ -87,7 +89,9 @@ def prepare(mapping, log):
 
 
 def execute(action, track='track_2', preset='13p26s_20261027', laps=3, log=print,
-            cancelled=None):
+            cancelled=None, generator='original'):
+    if generator not in GENERATORS.values():
+        raise ValueError('Unknown path generator')
     if action in ('map', 'run'):
         prepare(action == 'map', log)
         if cancelled is not None and cancelled.is_set():
@@ -96,6 +100,7 @@ def execute(action, track='track_2', preset='13p26s_20261027', laps=3, log=print
     args = docker('exec', '-i', CONTAINER, 'bash', WRAPPER, action)
     if action in ('map', 'run'):
         args += ['--track', track, '--preset', preset, '--laps', str(laps)]
+        args += ['--generator', generator]
     run(args, log)
 
 
@@ -111,6 +116,7 @@ class RacingWindow:
         self.track = tk.StringVar(value='track_2')
         self.preset = tk.StringVar()
         self.laps = tk.IntVar(value=3)
+        self.generator = tk.StringVar(value=next(iter(GENERATORS)))
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill='both', expand=True)
         ttk.Label(frame, text='Track name (use a new name when switching tracks)').grid(
@@ -128,12 +134,17 @@ class RacingWindow:
         self.run_button.grid(row=5, column=1, pady=10, sticky='ew')
         ttk.Button(frame, text='Stop', command=self.stop).grid(row=5, column=2, sticky='ew')
         ttk.Button(frame, text='Refresh saved laps', command=self.refresh).grid(row=6, column=0)
+        ttk.Label(frame, text='Mapping path generator').grid(row=7, column=0, sticky='w')
+        self.generators = ttk.Combobox(frame, textvariable=self.generator, state='readonly',
+                                      values=list(GENERATORS), width=43)
+        self.generators.grid(row=7, column=1, columnspan=2, sticky='ew')
         ttk.Label(frame, text='Reset Unity → Autonomous → Connect when the bridge starts.\n'
+                  'Run saved uses its archived path and controller.\n'
                   'Map and race saves faster clean bests automatically after stopping.').grid(
-                      row=7, column=0, columnspan=3, sticky='w', pady=8)
+                      row=8, column=0, columnspan=3, sticky='w', pady=8)
         self.text = tk.Text(frame, width=88, height=18, state='disabled')
-        self.text.grid(row=8, column=0, columnspan=3, sticky='nsew')
-        frame.rowconfigure(8, weight=1)
+        self.text.grid(row=9, column=0, columnspan=3, sticky='nsew')
+        frame.rowconfigure(9, weight=1)
         for column in range(3):
             frame.columnconfigure(column, weight=1)
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -158,9 +169,9 @@ class RacingWindow:
         if self.preset.get() not in labels:
             self.preset.set(labels[0] if labels else '')
 
-    def worker(self, action, track, preset, laps):
+    def worker(self, action, track, preset, laps, generator='original'):
         try:
-            execute(action, track, preset, laps, self.messages.put, self.cancelled)
+            execute(action, track, preset, laps, self.messages.put, self.cancelled, generator)
         except Exception as exc:
             self.messages.put('ERROR: '+str(exc))
         finally:
@@ -191,7 +202,11 @@ class RacingWindow:
         self.cancelled.clear()
         self.map_button.state(['disabled'])
         self.run_button.state(['disabled'])
-        threading.Thread(target=self.worker, args=(action, track, preset, laps), daemon=True).start()
+        generator = GENERATORS[self.generator.get()]
+        self.messages.put('Mapping generator: '+self.generator.get() if action == 'map'
+                          else 'Replaying the saved path and controller.')
+        threading.Thread(target=self.worker, args=(action, track, preset, laps, generator),
+                         daemon=True).start()
 
     def stop(self):
         self.cancelled.set()
@@ -226,6 +241,7 @@ def main():
     parser.add_argument('--track', default='track_2')
     parser.add_argument('--preset', default='13p26s_20261027')
     parser.add_argument('--laps', type=int, default=3)
+    parser.add_argument('--generator', choices=list(GENERATORS.values()), default='original')
     args = parser.parse_args()
     if args.cli:
         if args.cli == 'list':
@@ -233,7 +249,7 @@ def main():
                 row = json.loads(file.read_text())
                 print(f"{file.parent.name}: {row.get('track_id')} {row['best_unity_lap_s']:.4f} s")
         else:
-            execute(args.cli, args.track, args.preset, args.laps)
+            execute(args.cli, args.track, args.preset, args.laps, generator=args.generator)
         return
     import tkinter as tk
     root = tk.Tk()

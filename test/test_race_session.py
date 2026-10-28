@@ -20,7 +20,8 @@ def session(directory):
     config.write_text('{}')
     fake.options = dict(calibration_file=str(calibration), racing_config=str(config),
                         initial_pace=2., maximum_pace=2.5, mapping_speed=1.5,
-                        mapping_timeout=30., planning_timeout=30., race_laps=2)
+                        mapping_timeout=30., planning_timeout=30., race_laps=2,
+                        path_generator='original')
     fake.get_node_names.return_value = []
     fake.values = {'collisions': 0, 'mapping': {'save_status': 'saved draft: /tmp/fresh_map'},
                    'filtered_odometry': {'pose': [0., 0., 0.]}}
@@ -50,8 +51,10 @@ def session(directory):
     return RaceSession, fake, order
 
 
-def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path):
+@pytest.mark.parametrize('generator', ['original', 'straight_sprint'])
+def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, generator):
     cls, fake, order = session(tmp_path)
+    fake.options['path_generator'] = generator
     loop = SimpleNamespace(distance=25., clockwise=False, points=[[0., 0., 0.]],
                            observe=lambda p: False)
     with patch('autodrive_roboracer.race_session_node.LoopClosure', return_value=loop), \
@@ -77,6 +80,8 @@ def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path):
     assert generate.call_args.kwargs['clockwise'] is False
     assert generate.call_args.kwargs['start'] == [3., -2.]
     assert optimize.call_count == 1
+    cmd = optimize.call_args.args[0]
+    assert cmd[cmd.index('--generator')+1] == generator
     assert not any('/reset' in str(c) for c in fake.call.call_args_list)
     assert ('/nmpc', True) in [c.args for c in fake.enable.call_args_list]
 

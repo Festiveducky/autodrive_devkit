@@ -39,7 +39,9 @@ def stop():
         print('No launcher-owned run is active.', flush=True)
 
 
-def command(mode, track, laps, preset, output):
+def command(mode, track, laps, preset, output, generator='original'):
+    if generator not in ('original', 'straight_sprint'):
+        raise ValueError('unknown path generator')
     if laps < 0:
         raise ValueError('laps must be nonnegative')
     if mode == 'map':
@@ -48,7 +50,8 @@ def command(mode, track, laps, preset, output):
                 'from autodrive_roboracer.race_session_node import main; main()',
                 '--ros-args', '-p', 'output_dir:='+str(output), '-p', 'track_id:='+track,
                 '-p', 'race_laps:='+str(laps), '-p', 'pace_mode:=full',
-                '-p', 'meters_per_encoder_unit:=0.059', '-p', 'auto_save_best:=true']
+                '-p', 'meters_per_encoder_unit:=0.059', '-p', 'auto_save_best:=true',
+                '-p', 'path_generator:='+generator]
     safe_name(preset)
     root = BASE/'saved_profiles'/preset
     verify(root)
@@ -61,6 +64,7 @@ def main():
     parser.add_argument('--track', default='track_2')
     parser.add_argument('--preset', default='13p26s_20261027')
     parser.add_argument('--laps', type=int, default=3)
+    parser.add_argument('--generator', choices=['original', 'straight_sprint'], default='original')
     args = parser.parse_args()
     if args.action == 'stop':
         stop()
@@ -75,7 +79,7 @@ def main():
         raise RuntimeError('Another launcher run is active; press Stop and wait first.')
     output = BASE/'diagnostics'/('launcher_'+args.action+'_' +
                                  datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
-    cmd = command(args.action, args.track, args.laps, args.preset, output)
+    cmd = command(args.action, args.track, args.laps, args.preset, output, args.generator)
     STATE.parent.mkdir(parents=True, exist_ok=True)
     # Exclusive ownership file also serializes simultaneous console/GUI requests.
     lock = STATE.with_suffix('.lock')

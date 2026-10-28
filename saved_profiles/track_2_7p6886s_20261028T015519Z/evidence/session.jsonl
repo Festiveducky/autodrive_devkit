@@ -1,0 +1,10 @@
+{"phase": "starting", "wall_time": 1793152327.4452488, "options": {"output_dir": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T015206_697247Z", "calibration_file": "/tmp/mapping_ws/install/autodrive_roboracer/share/autodrive_roboracer/config/encoder_calibration.json", "racing_config": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T015206_697247Z/selected_controller.yaml", "meters_per_encoder_unit": 0.059, "mapping_speed": 1.5, "initial_pace": 2.0, "maximum_pace": 12.0, "pace_mode": "full", "race_laps": 3, "mapping_timeout": 300.0, "planning_timeout": 240.0, "track_id": "track_2", "auto_save_best": true, "path_generator": "straight_sprint", "preset_library": "/home/autodrive_devkit/src/autodrive_devkit/saved_profiles"}}
+{"phase": "waiting_for_connection", "wall_time": 1793152327.640181}
+{"phase": "mapping", "wall_time": 1793152338.541656, "initial_pose": [9.393156674717689e-08, 6.019871109314105e-05, -7.350870867561814e-07]}
+{"phase": "mapping_complete_waiting_for_coast", "wall_time": 1793152371.309539, "mapped_distance_m": 26.988887699970952}
+{"phase": "coasting_before_planning", "wall_time": 1793152374.59853, "mapped_distance_m": 29.945637681944042}
+{"phase": "planning", "wall_time": 1793152378.8143606, "map_prefix": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_map_20261028T015206_697247Z/mapping/track_1793152376832798085", "initial_pose": [2.183560939499231, -0.00995954519095199, -0.0666817865745182], "clockwise": true, "path_generator": "straight_sprint"}
+{"phase": "localization_check", "wall_time": 1793152483.162074, "initial_pose": [2.183560939499231, -0.00995954519095199, -0.0666817865745182]}
+{"phase": "pace_limit", "wall_time": 1793152487.4563193, "maximum_pace": 5.891783380370176, "unrestricted_profile_peak_m_s": 5.891783380370176}
+{"phase": "racing", "wall_time": 1793152488.0367439, "pace": 5.891783380370176, "pace_mode": "full"}
+{"phase": "finished", "wall_time": 1793152516.5261464, "completed_laps": 3, "pace": 5.891783380370176}

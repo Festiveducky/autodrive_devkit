@@ -123,7 +123,8 @@ def freeze(library, track, source, map_file, route, controller, parameters,
                          acceleration=values['acceleration'],
                          deceleration=values['coast_deceleration'],
                          steering_rate=values['steering_rate'],
-                         wheelbase=values['lf']+values['lr'])
+                         wheelbase=values['lf']+values['lr'],
+                         strategy=values.get('speed_profile_strategy', 'original'))
     reference = RacingReference(path, limits)
     np.savez_compressed(staging/'route/speed_profile.npz', s=reference.s,
                         velocity=reference.velocity, curvature=reference.curvature,

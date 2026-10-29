@@ -23,6 +23,11 @@ from autodrive_roboracer.realtime_mpc import RealtimeMPC
 
 
 class OptimizerTests(unittest.TestCase):
+    def test_obstacle_guard_can_be_disabled_without_using_scan_inputs(self):
+        from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode
+        node = SimpleNamespace(lidar_obstacle_guard=False)
+        self.assertIsNone(NMPCTrackerNode.obstacle_reason(node, np.zeros(7)))
+
     def test_coasting_hold_is_bounded_and_never_survives_stop_or_stale_sensors(self):
         self.assertEqual(coasting_steering(True, True, 1., 1.1, -.2), -.2)
         self.assertEqual(coasting_steering(True, True, 1., 1.3, -.2), 0.)

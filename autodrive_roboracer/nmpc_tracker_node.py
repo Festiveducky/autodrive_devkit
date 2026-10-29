@@ -30,7 +30,7 @@ from autodrive_roboracer.nonlinear_mpc import (
     actuator_angle_at,
     coasting_steering,
 )
-from autodrive_roboracer.racing_reference import RacingReference, SpeedLimits, speed_profile
+from autodrive_roboracer.racing_reference import RacingReference, SpeedLimits, speed_profile, PathProjectionError
 from autodrive_roboracer.track_geometry import (
     TrackMap, PlanningConfig, load_validated_path, footprint_world, footprint_offsets,
 )
@@ -58,9 +58,12 @@ class NMPCTrackerNode(Node):
                             'speed_throttle_fall_rate': .1,
                             'speed_profile_strategy': 'original',
                             'maximum_turn_speed': 12.,
+                            'trust_speed_profile': False, 'lidar_obstacle_guard': True,
                             'speed_reference_preview': 0.0}.items():
             self.declare_parameter(name, value)
         defaults = MPCConfig()
+        self.trust_speed_profile = bool(self.get_parameter('trust_speed_profile').value)
+        self.lidar_obstacle_guard = bool(self.get_parameter('lidar_obstacle_guard').value)
         for f in fields(defaults):
             self.declare_parameter(f.name, getattr(defaults, f.name))
         self.config = MPCConfig(
@@ -112,7 +115,8 @@ class NMPCTrackerNode(Node):
             raise ValueError('tracking_backend must be mpc or pure_pursuit')
         self.worker = (SolverWorker(self.map_file, self.path_file, self.vehicle, self.config)
                        if self.backend == 'mpc' else GeometricTracker(
-                           self.route, self.config, curvature_feedforward=bool(
+                           self.route, self.config, trust_speed_profile=self.trust_speed_profile,
+                           curvature_feedforward=bool(
                                self.get_parameter('geometric_curvature_feedforward').value),
                            feedforward_preview=(self.config.actuator_delay
                                                 + self.config.steering_time_constant),
@@ -153,6 +157,8 @@ class NMPCTrackerNode(Node):
                                                      self.config, step_duration)])
         self.last_solution = None
         self.progress = None
+        self.last_projection_stamp = self.last_projection_speed = None
+        self.projection_failure_since = None
         self.last_tick = time.monotonic()
         self.last_physics_tick = self.get_clock().now().nanoseconds/1e9
         self.heartbeat_command = self.heartbeat_stamp = self.last_status = None
@@ -426,6 +432,8 @@ class NMPCTrackerNode(Node):
             response.success, response.message = False, str(exc)
             return response
         self.enabled, self.fault, self.progress = True, None, None
+        self.last_projection_stamp = self.last_projection_speed = None
+        self.projection_failure_since = None
         self.startup_capture = InitialPathCapture(initial_error, initial_heading)
         self.stop_path.cancel()
         self.stopping = False
@@ -595,6 +603,8 @@ class NMPCTrackerNode(Node):
 
     def obstacle_reason(self, state):
         """Check newly observed obstacles along the stopping-distance route preview."""
+        if not getattr(self, 'lidar_obstacle_guard', True):
+            return None
         scan, matched = None, None
         for receipt, candidate in reversed(self.scans):
             stamp = rclpy.time.Time.from_msg(candidate.header.stamp)
@@ -683,6 +693,38 @@ class NMPCTrackerNode(Node):
         self.steer_pub.publish(Float32(data=float(steering)))
         self.throttle_pub.publish(Float32(data=float(throttle)))
 
+    def project_current(self, rear, yaw, stamp, speed):
+        try:
+            result = self.route.project(rear, yaw, self.progress)
+        except PathProjectionError:
+            previous_stamp = getattr(self, 'last_projection_stamp', None)
+            elapsed = 0. if previous_stamp is None else stamp-previous_stamp
+            # Reacquire only after a real interruption and a fresh matched pose.
+            # Bound progress by plausible travel, proximity, heading and loop size.
+            if (self.progress is None or not self.config.sensor_timeout < elapsed <= 1.
+                    or self.recovering):
+                raise
+            prior_speed = getattr(self, 'last_projection_speed', None)
+            travel = max(speed, prior_speed or 0.)*elapsed + .5*self.config.acceleration*elapsed**2+.35
+            forward = max(1., min(4., self.route.length/4, travel))
+            result = self.route.project(rear, yaw, self.progress, forward_limit=forward)
+            if result[1] > min(.25, self.config.maximum_tracking_error) or abs(result[2]) > .5:
+                raise PathProjectionError('bounded path reacquisition failed proximity/heading checks')
+            if self.backend == 'pure_pursuit':
+                self.worker.progress, self.worker.generation = result[0], self.generation
+                self.worker.speed_samples.clear()
+            self.get_logger().info(f'Bounded path reacquisition: {result[0]-self.progress:.3f} m '
+                                   f'after {elapsed:.3f} s; tracking error {result[1]:.3f} m')
+        self.last_projection_stamp, self.last_projection_speed = stamp, speed
+        self.projection_failure_since = None
+        return result
+
+    def projection_failed(self, stamp, reason):
+        if getattr(self, 'projection_failure_since', None) is None:
+            self.projection_failure_since = stamp
+        if stamp-self.projection_failure_since >= 1.:
+            self.stop('path projection unavailable for 1.0 s; reset/relocalize: '+reason)
+
     def tick(self):
         now = time.monotonic()
         physics_now = self.get_clock().now().nanoseconds/1e9
@@ -708,6 +750,7 @@ class NMPCTrackerNode(Node):
         reason = self.fault or 'disabled'
         throttle = steering = speed = tracking_error = desired_speed = 0.0
         obstacle = None
+        profile_speed = None
         state = None
         if self.enabled:
             problem = self.input_health()
@@ -719,8 +762,8 @@ class NMPCTrackerNode(Node):
                     state = self.state()
                     rear = state[:2]-self.config.lr * \
                         np.array([math.cos(state[2]), math.sin(state[2])])
-                    self.progress, tracking_error, angle_error = self.route.project(
-                        rear, state[2], self.progress)
+                    self.progress, tracking_error, angle_error = NMPCTrackerNode.project_current(
+                        self, rear, state[2], physics_now, state[3])
                     self.heading_error = angle_error
                     body = footprint_world(rear[None, :], state[2:3],
                                            footprint_offsets(self.vehicle, dense=True))
@@ -740,12 +783,16 @@ class NMPCTrackerNode(Node):
                                          self.startup_capture.limit(
                                              physics_now, tracking_error, angle_error,
                                              healthy=not self.recovering))
+                        if getattr(self, 'trust_speed_profile', False):
+                            capture_limit = math.inf
                         if self.backend == 'pure_pursuit':
                             point, heading, curvature, velocity = self.route.at(self.progress)
-                            velocity = self.route.preview_speed(
-                                self.progress, state[3], self.speed_preview)
+                            if not getattr(self, 'trust_speed_profile', False):
+                                velocity = self.route.preview_speed(
+                                    self.progress, state[3], self.speed_preview)
+                            profile_speed = float(velocity)
                             velocity = min(velocity, capture_limit)
-                            if self.recovering:
+                            if self.recovering and not getattr(self, 'trust_speed_profile', False):
                                 # Preserve the existing command through a rejected
                                 # pose rather than resetting it to a noisy velocity
                                 # measurement. Recovery never raises the pace.
@@ -783,7 +830,8 @@ class NMPCTrackerNode(Node):
                             desired_speed = desired
                             speed = state[3]
                             self.speed_loop.config.target_speed = max(.01, desired)
-                            throttle, _ = self.speed_loop.step(speed, delta/.52, 100., dt)
+                            throttle, _ = self.speed_loop.step(speed, delta/.52, 100., dt,
+                                trust_target=getattr(self, 'trust_speed_profile', False))
                             steering = normalized_steering(delta, self.config)
                             if desired < .03:
                                 throttle = 0.
@@ -793,6 +841,9 @@ class NMPCTrackerNode(Node):
                 except (TransformException, ValueError) as exc:
                     self.last_solution = None
                     reason = str(exc)
+                    if isinstance(exc, PathProjectionError):
+                        NMPCTrackerNode.projection_failed(self, physics_now, reason)
+                        reason = self.fault or reason
         if self.stopping and not self.enabled:
             try:
                 if self.input_health():
@@ -862,6 +913,10 @@ class NMPCTrackerNode(Node):
                   'control_dt_s': dt,
                   'duplicate_physics_ticks': self.duplicate_physics_ticks,
                   'speed_loop_reference_m_s': self.speed_loop.reference,
+                  'profile_speed_reference_m_s': profile_speed,
+                  'measured_motion_speed_m_s': None if state is None else float(state[3]),
+                  'trust_speed_profile': bool(getattr(self, 'trust_speed_profile', False)),
+                  'lidar_obstacle_guard_enabled': bool(getattr(self, 'lidar_obstacle_guard', True)),
                   'input_ready': self.input_health() is None,
                   'speed_preview_s': self.speed_preview,
                   'predicted_yaw_rate_rad_s': None if state is None else float(state[5]),

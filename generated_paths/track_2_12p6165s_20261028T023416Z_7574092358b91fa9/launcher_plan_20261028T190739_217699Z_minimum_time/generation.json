@@ -1,0 +1,21 @@
+{
+  "map_id": "track_2_12p6165s_20261028T023416Z_7574092358b91fa9",
+  "map_source": "saved_maps/track_2_12p6165s_20261028T023416Z_7574092358b91fa9",
+  "track_id": "track_2",
+  "generator": "minimum_time",
+  "tuning": {
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "maximum_speed": 12.0,
+    "maximum_turn_speed": 12.0,
+    "lateral_acceleration": 6.0,
+    "friction": 1.0,
+    "grip_fraction": 0.95,
+    "acceleration": 2.0,
+    "coast_deceleration": 2.0,
+    "steering_rate": 1.0
+  },
+  "estimated_lap_s": 11.588052746015174,
+  "simulator_validated": false,
+  "diagnostic_source": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_plan_20261028T190739_217699Z"
+}

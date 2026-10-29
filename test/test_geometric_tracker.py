@@ -15,6 +15,16 @@ from autodrive_roboracer.track_geometry import PeriodicPath
 
 
 class GeometricTests(unittest.TestCase):
+    def test_trust_profile_uses_exact_reference_while_retaining_steering_limits(self):
+        tracker = self.make_tracker(speed=3.)
+        tracker.trust_speed_profile = True
+        state = np.array([8., 5.-.165, -math.pi/2, 0., 0., 0., 0.])
+        refs = tracker.route.horizon(0., 15, .1, state[2])
+        tracker.submit(state, [0., 0.], refs, 1)
+        result = tracker.poll()
+        self.assertEqual(result['command'][0], refs[0, 3])
+        self.assertLessEqual(abs(result['command'][1]), .0500001)
+
     def make_tracker(self, speed=2.):
         route = RacingReference(circle(), SpeedLimits(maximum=speed, friction=3.,
                                                       lateral_acceleration=20.))

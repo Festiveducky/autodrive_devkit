@@ -155,7 +155,8 @@ def test_tuning_survives_reload_and_is_dispatched_for_every_generator(window, mo
     view, _ = window
     selected = dict(safety_margin=.08, localization_margin=.12, maximum_speed=8., maximum_turn_speed=4.,
                     lateral_acceleration=5., friction=.9, grip_fraction=.85,
-                    acceleration=1.8, coast_deceleration=1.2, steering_rate=.8)
+                    acceleration=1.8, coast_deceleration=1.2, steering_rate=.8,
+                    trust_speed_profile=True, lidar_obstacle_guard=False)
     for key, value in selected.items():
         view.tuning_vars[key].set(value)
     dispatched = []
@@ -274,3 +275,31 @@ def test_run_generated_is_separate_and_dispatches_selected_record(window, monkey
     view.messages.put(None)
     view.poll()
     assert not view.run_generated_button.instate(['disabled'])
+
+
+def test_delete_generated_confirms_and_refreshes_without_touching_verified_paths(window, monkeypatch):
+    import json
+    from tkinter import messagebox
+    view, base = window
+    verified = {file: file.read_bytes() for file in (base/'saved_profiles').rglob('*') if file.is_file()}
+    folder = base/'saved_maps/example'
+    folder.mkdir(parents=True)
+    (folder/'map.json').write_text(json.dumps(dict(map_id='example', name='example', track_id='track_2',
+        source='diagnostics/original', map_file='map.yaml', clockwise=False,
+        initial_pose=[0, 0, 0], planning_start=[1, 0, 0])))
+    route = base/'generated_paths/example/candidate'
+    route.mkdir(parents=True)
+    (route/'generation.json').write_text(json.dumps(dict(map_id='example', track_id='track_2',
+        generator='original', estimated_lap_s=12.)))
+    view.refresh()
+    assert not view.delete_generated_button.instate(['disabled'])
+    monkeypatch.setattr(messagebox, 'askyesno', lambda *a, **kw: False)
+    view.delete_generated_button.invoke()
+    assert route.exists() and view.generated_records
+    monkeypatch.setattr(messagebox, 'askyesno', lambda *a, **kw: True)
+    view.delete_generated_button.invoke()
+    assert not route.exists() and not view.generated_records
+    assert view.delete_generated_button.instate(['disabled'])
+    assert view.run_generated_button.instate(['disabled'])
+    assert len(list((route.parent/'.deleted').iterdir())) == 1
+    assert {file: file.read_bytes() for file in verified} == verified

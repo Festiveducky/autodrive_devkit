@@ -9,6 +9,17 @@ from types import SimpleNamespace
 
 
 class SpeedTests(unittest.TestCase):
+    def test_trusted_target_bypasses_corner_and_reference_ramps_but_retains_feedback(self):
+        config = SpeedConfig(target_speed=5., speed_ceiling=12., lateral_acceleration=1.)
+        controller = SpeedController(config, continuous=True)
+        _, reference = controller.step(1., 1., 100., .05, trust_target=True)
+        self.assertEqual(reference, 5.)
+        config.target_speed = 2.
+        _, reference = controller.step(5., 1., 100., .05, trust_target=True)
+        self.assertEqual(reference, 2.)  # Never hold a higher virtual target while decelerating.
+        throttle, reference = controller.step(5., 1., 100., .05, healthy=False, trust_target=True)
+        self.assertEqual((throttle, reference), (0., 0.))
+
     def test_angular_pooling_preserves_narrow_obstacles_and_invalid_beams(self):
         scan = SimpleNamespace(ranges=[5, .2, 5, math.inf, math.nan, 5],
                                angle_min=-1, angle_increment=.1, range_min=.06, range_max=10)

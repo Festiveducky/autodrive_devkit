@@ -62,7 +62,7 @@ class SpeedController:
         self.reference = max(0.0, min(self.config.target_speed, measured_speed))
         self.previous_throttle = 0.0
 
-    def step(self, speed, steering, clearance, dt, healthy=True):
+    def step(self, speed, steering, clearance, dt, healthy=True, trust_target=False):
         """Return throttle and limited reference; zero throttle means coast, not brake."""
         c = self.config
         if (not healthy or not all(math.isfinite(x) for x in
@@ -75,10 +75,10 @@ class SpeedController:
         curvature = abs(math.tan(max(-1, min(1, steering)) * c.max_steering_angle)
                         / c.wheelbase)
         corner = math.sqrt(c.lateral_acceleration / max(curvature, 1e-6))
-        desired = min(c.target_speed, stopping, corner)
+        desired = min(c.target_speed, stopping, corner) if not trust_target else c.target_speed
         old_reference = self.reference
-        self.reference = min(desired, self.reference + c.acceleration * dt)
-        if self.continuous and desired >= .05:
+        self.reference = desired if trust_target else min(desired, self.reference + c.acceleration * dt)
+        if self.continuous and desired >= .05 and not trust_target:
             self.reference = max(self.reference, old_reference-c.coast_deceleration*dt)
         if desired < 0.05:
             self.integral = 0.0

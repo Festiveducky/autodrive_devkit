@@ -18,7 +18,7 @@ class GeometricTracker:
 
     def __init__(self, route, config, base_lookahead=.6, speed_lookahead=.35,
                  curvature_feedforward=False, feedforward_preview=0., yaw_feedback_gain=0.,
-                 feedforward_multiplier=1.):
+                 feedforward_multiplier=1., trust_speed_profile=False):
         if base_lookahead <= 0 or speed_lookahead <= 0:
             raise ValueError('lookahead settings must be positive')
         self.route, self.config = route, config
@@ -31,6 +31,7 @@ class GeometricTracker:
         if not math.isfinite(yaw_feedback_gain) or not 0 <= yaw_feedback_gain <= 1:
             raise ValueError('yaw feedback gain must be within zero and one')
         self.yaw_feedback_gain = yaw_feedback_gain
+        self.trust_speed_profile = trust_speed_profile
         self.speed_samples = deque(maxlen=3)
         self.ready, self.busy, self.error = True, False, None
         self.result, self.progress, self.generation = None, None, None
@@ -99,8 +100,9 @@ class GeometricTracker:
         # velocity reset. Resume from measured rolling speed rather than ramping
         # a virtual setpoint up from zero while an already-moving car coasts to rest.
         speed_base = x[3] if prior[0] < .03 and x[3] > .1 else prior[0]
-        desired = float(np.clip(desired, max(0., speed_base-c.coast_deceleration*c.control_period),
-                                min(c.maximum_speed, speed_base+c.acceleration*c.control_period)))
+        if not self.trust_speed_profile:
+            desired = float(np.clip(desired, max(0., speed_base-c.coast_deceleration*c.control_period),
+                                    min(c.maximum_speed, speed_base+c.acceleration*c.control_period)))
         desired = min(desired, float(references[0, 3]), c.maximum_speed)
         elapsed = time.monotonic()-started
         self.result = dict(valid=True, status='pure pursuit comparison', generation=generation,

@@ -20,7 +20,7 @@ from sensor_msgs.msg import Imu, JointState, LaserScan
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
-from autodrive_roboracer.ros_timing import wall_timer
+from autodrive_roboracer.ros_timing import wall_timer, sensor_stamp_fresh
 
 from autodrive_roboracer.local_odometry import (
     EncoderScale, PointToLineMatcher, TimedBuffer, WheelTracker,
@@ -429,8 +429,8 @@ class LocalOdometryNode(Node):
             'tracking_valid': bool(
                 not self.reset_pending and self.last_lidar_stamp is not None
                 and self.last_imu_stamp is not None
-                and 0 <= now - self.last_lidar_stamp <= self.max_interval
-                and 0 <= now - self.last_imu_stamp <= self.max_interval),
+                and sensor_stamp_fresh(now, self.last_lidar_stamp, self.max_interval)
+                and sensor_stamp_fresh(now, self.last_imu_stamp, self.max_interval)),
             'velocity_body_m_s_rad_s': self.velocity.tolist(),
         }
         text = json.dumps(state, allow_nan=False)

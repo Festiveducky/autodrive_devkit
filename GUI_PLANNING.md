@@ -83,6 +83,11 @@ track's current verified best is frozen into **Verified saved lap (measured)**.
 With no existing verified lap, the first eligible clean lap becomes the record.
 Slower or failed runs do not add verified profiles. Existing verified archives
 and the original generated candidate are preserved.
+Use **Delete…** next to **Run generated path** to remove the selected generated
+candidate after confirming. Its files move into that map's `.deleted/` folder
+for recovery and disappear from the generated-path list. The saved map and any
+verified lap archived from the candidate are preserved. Deletion is disabled
+while this GUI is busy and shares the launcher lock with other windows/runs.
 The **Selected map** preview tab updates when choosing a map, showing its occupancy
 image, size, direction and recorded starting position (orange dot). It reports
 whether an independent saved copy is available. The **Best path** tab retains the
@@ -104,6 +109,45 @@ clearance remains about 0.195 m. **Restore defaults** restores these values.
 Settings persist after reopening the GUI. They apply to new mapping/planning;
 Run saved keeps the archived settings. New archives retain their route's margins
 and speed settings for replay.
+
+Two independent checkboxes also apply when pressing **Run generated path**:
+
+- **Trust planned speed profile** (default off): use the planned speed at the
+  current route position directly. Bypasses the extra speed-preview minimum,
+  startup speed cap, recovery speed cap, geometric target-speed ramp, and the
+  speed controller's additional steering-based corner cap and target ramp.
+  Speed feedback, throttle/steering actuator limits and hard collision, body
+  clearance and invalid-input/localization stops remain active.
+- **Enable LiDAR obstacle guard** (default on): permits the separate confirmed
+  obstacle-in-stopping-preview detector to cut throttle. Turning it off disables
+  only that detector, including its scan-readiness checks. LiDAR localization and
+  the map/body-clearance checks remain active.
+
+These two choices can be changed between generated-path trials without
+regenerating the path. All other tuning values still come from the selected
+generated result. Effective checkbox values are recorded with the run and in
+any verified archive promoted from it; existing verified replay stays frozen.
+
+Generated runs now obtain wheel conversion from the saved map or its original
+recording/archive. Legacy saved maps can recover it from their recorded source;
+saving/regenerating them retains that value independently. A missing conversion
+is reported rather than silently substituted from today's global calibration.
+
+Odometry freshness tolerates up to one microsecond of floating-point timestamp
+roundoff; actual future or stale sensor data still fails validation. After a
+brief input interruption, the tracker can reacquire forward progress within a
+travel-based window capped at 4 m and one quarter of the loop. This requires a
+fresh localization pose, an interruption of at most 1 second, position error
+at most 0.25 m (or the smaller configured tracking limit), and heading error at
+most 0.5 rad. The normal footprint/clearance checks still follow. Both progress
+trackers are synchronized and a recovery message is logged. If projection remains
+unavailable for 1 second, the controller disarms with a clear projection fault
+instead of leaving the session indefinitely enabled with zero throttle.
+
+Stop requests are forwarded once, and shutdown protects child cleanup from
+repeated interrupts. Child handles are retained until the processes exit; a
+cleanup failure does not prevent the other owned children from being stopped.
+This prevents an interrupted shutdown from leaving a bridge behind on port 4567.
 
 The geometric search still explores curvature improvements, but racing workflows
 score every fully validated seed with the selected controller's lap-time envelope

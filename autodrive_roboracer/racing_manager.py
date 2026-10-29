@@ -9,7 +9,7 @@ import signal
 import subprocess
 
 from autodrive_roboracer.race_presets import list_presets, safe_name, verify
-from autodrive_roboracer.planning_settings import validate_tuning
+from autodrive_roboracer.planning_settings import validate_tuning, RUNTIME_OPTIONS
 
 
 BASE = Path('/home/autodrive_devkit/src/autodrive_devkit')
@@ -47,10 +47,11 @@ def command(mode, track, laps, preset, output, generator='original', mapping_tim
         raise ValueError('unknown path generator')
     if laps < 0:
         raise ValueError('laps must be nonnegative')
+    runtime_options = {key: tuning[key] for key in RUNTIME_OPTIONS if tuning is not None and key in tuning}
     tuning = validate_tuning(tuning)
     if mode == 'run-generated':
         from autodrive_roboracer.generated_replay import command as generated_command
-        return generated_command(BASE, generated_path, safe_name(track), output, laps)
+        return generated_command(BASE, generated_path, safe_name(track), output, laps, runtime_options)
     if mode == 'plan':
         return ['python3', '-m', 'autodrive_roboracer.saved_map_planning', '--base', str(BASE),
                 '--source', map_source, '--output', str(output), '--generator', generator,
@@ -125,6 +126,8 @@ def main():
 
     def request_stop(signum, frame):
         nonlocal interrupted
+        if interrupted:
+            return
         interrupted = True
         if child is not None and child.poll() is None:
             child.send_signal(signal.SIGINT)
@@ -147,7 +150,8 @@ def main():
             raise SystemExit(code)
     finally:
         if child is not None and child.poll() is None:
-            child.send_signal(signal.SIGINT)
+            if not interrupted:
+                child.send_signal(signal.SIGINT)
             child.wait(timeout=60)
         STATE.unlink(missing_ok=True)
         lock.rmdir()

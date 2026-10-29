@@ -100,6 +100,10 @@ def sprint_envelope(caps, ds, curvature, grip, limits):
 
 
 
+class PathProjectionError(ValueError):
+    """No nearby route sample satisfies position continuity and heading checks."""
+
+
 class RacingReference:
     """Original periodic spline plus an arc-length lookup; never use simulator GT."""
 
@@ -167,7 +171,9 @@ class RacingReference:
                              np.r_[self.velocity, self.velocity[0]])
         return float(velocity.min())
 
-    def project(self, xy, yaw, previous=None):
+    def project(self, xy, yaw, previous=None, forward_limit=1.0):
+        if not math.isfinite(forward_limit) or not 1. <= forward_limit <= max(1., min(4., self.length/4)):
+            raise ValueError('invalid bounded projection window')
         _, indices = self.tree.query(xy, k=min(24, len(self.xy)))
         best = None
         for i in np.ravel(indices):
@@ -177,14 +183,14 @@ class RacingReference:
             phase = self.s[i]
             if previous is not None:
                 delta = (phase-previous+self.length/2) % self.length-self.length/2
-                if not -.35 <= delta <= 1.0:
+                if not -.35 <= delta <= forward_limit:
                     continue
                 phase = previous+delta
             score = np.linalg.norm(self.xy[i]-xy)**2 + .02*error**2
             if best is None or score < best[0]:
                 best = (score, float(phase), float(np.linalg.norm(self.xy[i]-xy)), error)
         if best is None:
-            raise ValueError('no heading-consistent local path projection')
+            raise PathProjectionError('no heading-consistent local path projection')
         return best[1:]
 
     def horizon(self, progress, count, dt, yaw, starting_speed=None,

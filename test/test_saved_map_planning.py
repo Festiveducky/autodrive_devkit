@@ -28,7 +28,7 @@ def source_map(base):
     Image.fromarray(np.flipud(grid.free.astype('uint8')*255)).save(folder/'ring.png')
     (folder/'ring.yaml').write_text(yaml.safe_dump(dict(image='ring.png', resolution=grid.resolution,
         origin=grid.origin.tolist(), negate=0, occupied_thresh=.65, free_thresh=.25)))
-    events = [dict(phase='starting', options=dict(track_id='track_2')),
+    events = [dict(phase='starting', options=dict(track_id='track_2', meters_per_encoder_unit=.059)),
               dict(phase='mapping', initial_pose=[0., 0., 0.]),
               dict(phase='planning', map_prefix='/workspace/mapping/ring', clockwise=True,
                    initial_pose=[5., 2., 0.])]

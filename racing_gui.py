@@ -152,7 +152,8 @@ class RacingWindow:
             except (ValueError, KeyError, TypeError):
                 pass
         self.timeout_vars = {key: tk.DoubleVar(value=value) for key, value in self.timeout_settings.items()}
-        self.tuning_vars = {key: tk.DoubleVar(value=value) for key, value in self.tuning_settings.items()}
+        self.tuning_vars = {key: (tk.BooleanVar(value=value) if isinstance(value, bool) else tk.DoubleVar(value=value))
+                            for key, value in self.tuning_settings.items()}
         self.map_choice, self.generated_choice = tk.StringVar(), tk.StringVar()
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill='both', expand=True)
@@ -197,6 +198,10 @@ class RacingWindow:
                 row=row+1, column=column, sticky='ew', padx=(0, 6))
             tuning.columnconfigure(column, weight=1)
         ttk.Button(tuning, text='Restore defaults', command=self.restore_tuning).grid(row=4, column=4)
+        ttk.Checkbutton(tuning, text='Trust planned speed profile',
+                        variable=self.tuning_vars['trust_speed_profile']).grid(row=4, column=0, columnspan=2, sticky='w')
+        ttk.Checkbutton(tuning, text='Enable LiDAR obstacle guard',
+                        variable=self.tuning_vars['lidar_obstacle_guard']).grid(row=4, column=2, columnspan=2, sticky='w')
         ttk.Label(frame, text='Map for this track').grid(row=10, column=0, sticky='w')
         self.maps = ttk.Combobox(frame, textvariable=self.map_choice, state='readonly', width=62)
         self.maps.grid(row=10, column=1, columnspan=2, sticky='ew', pady=3)
@@ -210,9 +215,14 @@ class RacingWindow:
         self.generated_paths = ttk.Combobox(frame, textvariable=self.generated_choice, state='readonly')
         self.generated_paths.grid(row=12, column=1, sticky='ew', pady=3)
         self.generated_paths.bind('<<ComboboxSelected>>', lambda e: self.preview_generated())
-        self.run_generated_button = ttk.Button(frame, text='Run generated path',
+        generated_actions = ttk.Frame(frame)
+        generated_actions.grid(row=12, column=2, sticky='ew')
+        self.run_generated_button = ttk.Button(generated_actions, text='Run generated path',
                                                 command=lambda: self.start('run-generated'))
-        self.run_generated_button.grid(row=12, column=2, sticky='ew')
+        self.run_generated_button.pack(side='left', fill='x', expand=True)
+        self.delete_generated_button = ttk.Button(generated_actions, text='Delete…',
+                                                   command=self.delete_generated)
+        self.delete_generated_button.pack(side='left', padx=(4, 0))
         ttk.Label(frame, text='Reset Unity → Autonomous → Connect when the bridge starts. Run saved uses archived settings.\n'
                   'Maps save automatically during mapping or path generation; use Save selected map to keep an older recording.').grid(
                       row=13, column=0, columnspan=3, sticky='w', pady=4)
@@ -292,6 +302,7 @@ class RacingWindow:
         if self.generated_choice.get() not in labels:
             self.generated_choice.set(labels[0] if labels else '')
         self.run_generated_button.state(['!disabled'] if labels and not self.busy else ['disabled'])
+        self.delete_generated_button.state(['!disabled'] if labels and not self.busy else ['disabled'])
         self.preview_selected_map(source)
 
     def preview_selected_map(self, source):
@@ -347,6 +358,31 @@ class RacingWindow:
                     length_m=report['path_length_m'], clearance_m=report['validation']['minimum_footprint_clearance_m'],
                     checkpoint=BASE+'/'+checkpoint.relative_to(ROOT).as_posix()))
             self.messages.put('Generated path: '+str(folder)+' (planned path; verified laps are listed separately).')
+
+    def delete_generated(self):
+        from tkinter import messagebox
+        from autodrive_roboracer.map_library import delete_generated
+        try:
+            if self.busy:
+                raise ValueError('Stop the run and wait for it to finish before deleting generated paths.')
+            row = self.generated_records.get(self.generated_choice.get())
+            if not row:
+                raise ValueError('Select a generated path first.')
+            if row.get('track_id') != self.track.get():
+                raise ValueError('Refresh generated paths after changing the track name.')
+            if not messagebox.askyesno('Delete generated path',
+                    'Delete the selected generated path?\n\n'+self.generated_choice.get()+
+                    '\n\nA recoverable copy is kept. Verified saved laps and the saved map are preserved.',
+                    parent=self.root):
+                return
+            result = delete_generated(ROOT, Path(row['directory']).relative_to(ROOT).as_posix(),
+                                      self.track.get())
+            self.messages.put('Deleted generated path. Recoverable copy: '+result['trash'])
+            self.best_summary.set('Waiting for planning…')
+            self.path_canvas.delete('all')
+            self.refresh_generated()
+        except Exception as exc:
+            messagebox.showerror('Delete generated path', str(exc), parent=self.root)
 
     def selected_saved(self):
         if self.busy:
@@ -487,6 +523,7 @@ class RacingWindow:
         self.plan_button.state(['disabled'])
         self.save_map_button.state(['disabled'])
         self.run_generated_button.state(['disabled'])
+        self.delete_generated_button.state(['disabled'])
         generator = GENERATORS[self.generator.get()]
         self.messages.put(('Path generator: '+self.generator.get()) if action in ('map', 'plan')
                           else 'Saving selected map.' if action == 'save-map'

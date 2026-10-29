@@ -39,6 +39,11 @@ def test_run_uses_recorded_generator_tuning_and_exact_envelope(generated):
     assert 'maximum_pace:=5.0' in args
     assert 'path_generator:='+record['generator'] in args
     assert record['meters_per_encoder_unit'] == .059
+    overridden = command(base, source, 'track_2', base/'diagnostics/another_trial', 3,
+                          dict(trust_speed_profile=True, lidar_obstacle_guard=False))
+    assert 'planning_trust_speed_profile:=True' in overridden
+    assert 'planning_lidar_obstacle_guard:=False' in overridden
+    assert 'planning_safety_margin:=0.08' in overridden
     assert not (base/'saved_profiles').exists()
     with pytest.raises(ValueError, match='different track'):
         load_generated(base, source, 'wrong_track')

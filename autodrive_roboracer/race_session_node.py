@@ -31,7 +31,7 @@ from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap
 from autodrive_roboracer.track_planning import generate
 from autodrive_roboracer.lap_time_sqp import controller_seed_scorer
 from autodrive_roboracer.planning_diagnostics import run_planner_logged
-from autodrive_roboracer.planning_settings import TUNING_DEFAULTS, session_vehicle, tune_controller
+from autodrive_roboracer.planning_settings import TUNING_DEFAULTS, RUNTIME_OPTIONS, session_vehicle, tune_controller
 from autodrive_roboracer.race_records import CleanLapBest
 from autodrive_roboracer.mapping_handoff import rear_axle_pose, parking_steering, HandoffBudget
 
@@ -289,18 +289,22 @@ class RaceSession(Node):
         (self.root/(key+'.pid')).write_text(str(process.pid)+'\n')
 
     def stop(self, key):
-        process, log = self.children.pop(key)
+        process, log = self.children[key]
         for sig, timeout in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
             if process.poll() is not None:
                 break
-            os.killpg(process.pid, sig)
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                pass
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 continue
-        log.close()
         if process.poll() is None:
             raise RuntimeError('child would not exit: '+key)
+        log.close()
+        self.children.pop(key)
 
     def pose(self):
         def planar(t):
@@ -420,6 +424,8 @@ class RaceSession(Node):
         from autodrive_roboracer.generated_replay import load_generated, snapshot_generated
         workspace = Path(self.options['preset_library']).parent
         record = load_generated(workspace, self.options['generated_directory'], self.options['track_id'])
+        record['runtime_options'] = {key: self.options.get('planning_'+key, record.get('tuning', {}).get(key, TUNING_DEFAULTS[key]))
+                                      for key in RUNTIME_OPTIONS}
         existing = set(self.get_node_names()) & {
             'autodrive_bridge', 'local_odometry_node', 'race_driver', 'nmpc_tracker',
             'mapping_controller', 'slam_toolbox', 'map_localization'}
@@ -427,7 +433,8 @@ class RaceSession(Node):
             raise RuntimeError('stop the existing stack before starting: '+str(sorted(existing)))
         snapshot = snapshot_generated(workspace, record, self.root)
         self.record('generated_path_loaded', source=record['directory'], map_id=record['map_id'],
-                    path_generator=record['generator'], initial_pose=record['initial_pose'])
+                    path_generator=record['generator'], initial_pose=record['initial_pose'],
+                    runtime_options=record['runtime_options'])
         RaceSession.start_inputs(self, record['meters_per_encoder_unit'], {'use_sim_time': True})
         pace = PaceProgress(min(2., record['maximum_speed']), record['maximum_speed'])
         try:
@@ -564,10 +571,16 @@ class RaceSession(Node):
                     rclpy.spin_once(self, timeout_sec=.05)
             except Exception:
                 pass
+        errors = []
         for key in reversed(list(self.children)):
-            self.stop(key)
+            try:
+                self.stop(key)
+            except Exception as exc:
+                errors.append(key+': '+str(exc))
         self.events.close()
         self.evaluation.close()
+        if errors:
+            raise RuntimeError('Child cleanup failed: '+'; '.join(errors))
 
 
 def main(args=None):
@@ -582,6 +595,10 @@ def main(args=None):
         node.record('stopped', reason=str(exc) or type(exc).__name__)
         raise
     finally:
+        # Repeated Stop clicks must not interrupt child reaping and orphan the
+        # bridge's listening socket. SIGKILL remains available for external recovery.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         node.close()
         if (node.phase == 'finished' and node.options['auto_save_best']
                 and (node.root/'best_candidate.json').exists()):

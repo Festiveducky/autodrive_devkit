@@ -7,8 +7,8 @@ import shutil
 import numpy as np
 import yaml
 
-from autodrive_roboracer.map_library import describe_source
-from autodrive_roboracer.planning_settings import validate_tuning
+from autodrive_roboracer.map_library import describe_source, recorded_map_conversion
+from autodrive_roboracer.planning_settings import validate_tuning, TUNING_DEFAULTS, RUNTIME_OPTIONS
 from autodrive_roboracer.lap_time_sqp import timed_path
 from autodrive_roboracer.racing_reference import SpeedLimits
 from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap, load_validated_path, stored_planning_config
@@ -53,12 +53,10 @@ def load_generated(base, directory, track):
     tuning = validate_tuning(record['tuning'])
     if (vehicle.safety_margin != tuning['safety_margin']
             or vehicle.localization_margin != tuning['localization_margin']
-            or any(p.get(key, 12. if key == 'maximum_turn_speed' else None) != value
+            or any(p.get(key, TUNING_DEFAULTS.get(key)) != value
                    for key, value in tuning.items() if key not in ('safety_margin', 'localization_margin'))):
         raise ValueError('Generated tuning metadata does not match its validated artifacts.')
-    conversion = item.get('meters_per_encoder_unit', 0.)
-    if not conversion:
-        conversion = json.loads((base/'config/encoder_calibration.json').read_text())['meters_per_encoder_unit']
+    conversion = recorded_map_conversion(base, item)
     if not math.isfinite(conversion) or not 0 < conversion < 1:
         raise ValueError('Saved map has no valid wheel conversion.')
     return dict(record, directory=str(root), map_file=item['map_file'],
@@ -85,7 +83,7 @@ def snapshot_generated(base, record, run):
     return snapshot
 
 
-def command(base, directory, track, output, laps):
+def command(base, directory, track, output, laps, runtime_options=None):
     record = load_generated(base, directory, track)
     args = ['python3', '-c', 'from autodrive_roboracer.race_session_node import main; main()',
             '--ros-args', '-p', 'output_dir:='+str(output), '-p', 'track_id:='+track,
@@ -96,6 +94,9 @@ def command(base, directory, track, output, laps):
             'initial_pace:='+str(min(2., record['maximum_speed'])), '-p', 'pace_mode:=full',
             '-p', 'meters_per_encoder_unit:='+str(record['meters_per_encoder_unit']),
             '-p', 'auto_save_best:=true']
-    for key, value in record['tuning'].items():
+    tuning = dict(record['tuning'])
+    tuning.update({key: value for key, value in (runtime_options or {}).items() if key in RUNTIME_OPTIONS})
+    tuning = validate_tuning(tuning)
+    for key, value in tuning.items():
         args.extend(['-p', 'planning_'+key+':='+str(value)])
     return args

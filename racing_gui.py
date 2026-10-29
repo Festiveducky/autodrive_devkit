@@ -136,6 +136,7 @@ class RacingWindow:
         root.title('RoboRacer')
         self.messages = queue.Queue()
         self.busy = False
+        self.advisor_busy = False
         self.cancelled = threading.Event()
         self.track = tk.StringVar(value='track_2')
         self.preset = tk.StringVar()
@@ -149,6 +150,10 @@ class RacingWindow:
                 saved_settings = json.loads(settings_file.read_text(encoding='utf-8'))
                 self.timeout_settings = validate_timeouts({**TIMEOUT_DEFAULTS, **saved_settings})
                 self.tuning_settings = validate_tuning(saved_settings.get('tuning'))
+                restored_generator = next((label for label, value in GENERATORS.items()
+                                           if value == saved_settings.get('generator')), None)
+                if restored_generator:
+                    self.generator.set(restored_generator)
             except (ValueError, KeyError, TypeError):
                 pass
         self.timeout_vars = {key: tk.DoubleVar(value=value) for key, value in self.timeout_settings.items()}
@@ -162,6 +167,9 @@ class RacingWindow:
         self.tracks = ttk.Combobox(frame, textvariable=self.track)
         self.tracks.grid(row=1, column=0, columnspan=3, sticky='ew', pady=4)
         ttk.Label(frame, text='Verified saved lap (measured)').grid(row=2, column=0, sticky='w')
+        self.saved_parameters_button = ttk.Button(frame, text='Saved lap parameters…',
+                                                  command=lambda: self.view_parameters(True))
+        self.saved_parameters_button.grid(row=2, column=2, sticky='e')
         self.presets = ttk.Combobox(frame, textvariable=self.preset, state='readonly', width=62)
         self.presets.grid(row=3, column=0, columnspan=3, sticky='ew', pady=4)
         ttk.Label(frame, text='Laps (0 = continuous)').grid(row=4, column=0, sticky='w')
@@ -176,7 +184,12 @@ class RacingWindow:
         self.move_button.grid(row=6, column=1, sticky='ew')
         self.delete_button = ttk.Button(frame, text='Delete saved…', command=self.delete_saved)
         self.delete_button.grid(row=6, column=2, sticky='ew')
-        ttk.Label(frame, text='Path generator').grid(row=7, column=0, sticky='w')
+        generator_actions = ttk.Frame(frame)
+        generator_actions.grid(row=7, column=0, sticky='w')
+        ttk.Label(generator_actions, text='Path generator').pack(side='left')
+        self.suggest_button = ttk.Button(generator_actions, text='Suggest next settings…',
+                                         command=self.suggest_parameters)
+        self.suggest_button.pack(side='left', padx=(6, 0))
         self.generators = ttk.Combobox(frame, textvariable=self.generator, state='readonly',
                                       values=list(GENERATORS), width=43)
         self.generators.grid(row=7, column=1, columnspan=2, sticky='ew')
@@ -210,7 +223,9 @@ class RacingWindow:
         self.save_map_button.grid(row=11, column=0, sticky='ew')
         self.plan_button = ttk.Button(frame, text='Generate path from map', command=lambda: self.start('plan'))
         self.plan_button.grid(row=11, column=1, sticky='ew')
-        ttk.Label(frame, text='No driving / remapping').grid(row=11, column=2)
+        self.generated_parameters_button = ttk.Button(frame, text='Generated parameters…',
+                                                      command=lambda: self.view_parameters(False))
+        self.generated_parameters_button.grid(row=11, column=2, sticky='ew')
         ttk.Label(frame, text='Generated paths (model time)').grid(row=12, column=0, sticky='w')
         self.generated_paths = ttk.Combobox(frame, textvariable=self.generated_choice, state='readonly')
         self.generated_paths.grid(row=12, column=1, sticky='ew', pady=3)
@@ -286,6 +301,7 @@ class RacingWindow:
         state = ['!disabled'] if labels and not self.busy else ['disabled']
         self.move_button.state(state)
         self.delete_button.state(state)
+        self.saved_parameters_button.state(['!disabled'] if labels else ['disabled'])
 
     def restore_tuning(self):
         for key, value in TUNING_DEFAULTS.items():
@@ -303,7 +319,132 @@ class RacingWindow:
             self.generated_choice.set(labels[0] if labels else '')
         self.run_generated_button.state(['!disabled'] if labels and not self.busy else ['disabled'])
         self.delete_generated_button.state(['!disabled'] if labels and not self.busy else ['disabled'])
+        self.generated_parameters_button.state(['!disabled'] if labels else ['disabled'])
+        self.suggest_button.state(['!disabled'] if source and not self.busy and not self.advisor_busy else ['disabled'])
         self.preview_selected_map(source)
+
+    def suggest_parameters(self):
+        from autodrive_roboracer.tuning_advisor import suggest_next
+        if self.busy or self.advisor_busy:
+            return
+        source = self.map_records.get(self.map_choice.get())
+        if not source:
+            self.messages.put('Select a saved map first.')
+            return
+        generator = GENERATORS[self.generator.get()]
+        try:
+            current_tuning = validate_tuning({key: value.get() for key, value in self.tuning_vars.items()})
+        except Exception as exc:
+            self.messages.put('Cannot suggest settings: '+str(exc))
+            return
+        self.advisor_busy = True
+        self.suggest_button.state(['disabled'])
+        self.messages.put('Comparing measured outcomes for the selected map and generator…')
+
+        def work():
+            try:
+                self.messages.put(('tuning_suggestion', suggest_next(ROOT, source, generator,
+                                                                   current_tuning=current_tuning)))
+            except Exception as exc:
+                self.messages.put(('tuning_suggestion_error', str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_suggestion(self, result):
+        from autodrive_roboracer.tuning_advisor import suggestion_text
+        self.parameter_dialog(result['snapshot'], suggestion_text(result), title='Suggested next parameter trial')
+
+    def parameter_snapshot(self, verified=False):
+        from autodrive_roboracer.path_settings import read_path_settings
+        if verified:
+            preset = self.records.get(self.preset.get())
+            if not preset:
+                raise ValueError('Select a saved lap first.')
+            directory = ROOT/'saved_profiles'/preset
+        else:
+            row = self.generated_records.get(self.generated_choice.get())
+            if not row:
+                raise ValueError('Select a generated path first.')
+            directory = row['directory']
+        return read_path_settings(ROOT, directory, verified=verified)
+
+    def use_parameters(self, snapshot):
+        if self.busy:
+            raise ValueError('Wait for the active run to finish before loading tuning settings.')
+        settings = validate_timeouts(dict(
+            {key: value.get() for key, value in self.timeout_vars.items()},
+            **{key: value for key, value in snapshot['planning_settings'].items() if key in self.timeout_vars}))
+        tuning = validate_tuning(dict(
+            {key: value.get() for key, value in self.tuning_vars.items()}, **snapshot['tuning']))
+        generator = next((label for label, value in GENERATORS.items() if value == snapshot['generator']), None)
+        for key, value in snapshot['tuning'].items():
+            self.tuning_vars[key].set(value)
+        if generator:
+            self.generator.set(generator)
+        for key, value in settings.items():
+            self.timeout_vars[key].set(value)
+        if snapshot.get('track_id'):
+            self.track.set(snapshot['track_id'])
+        self.refresh()
+        map_label = next((label for label, source in self.map_records.items()
+                          if source == snapshot['map_source']), '')
+        self.map_choice.set(map_label)
+        self.refresh_generated()
+        # Persist the reusable fields through the existing settings mechanism.
+        settings_file = ROOT/'diagnostics/gui_settings.json'
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = settings_file.with_suffix('.tmp')
+        temporary.write_text(json.dumps(dict(settings, tuning=tuning,
+                                             generator=GENERATORS[self.generator.get()]), indent=2)+'\n', encoding='utf-8')
+        temporary.replace(settings_file)
+        message = 'Loaded tuning from '+snapshot['name']+'. Adjust values, then Generate path from map.'
+        if snapshot['missing']:
+            message += ' Unrecorded fields kept current values: '+', '.join(snapshot['missing'])+'.'
+        if not map_label:
+            message += ' Original map unavailable in this list; select the matching map before generating.'
+        self.messages.put(message)
+
+    def view_parameters(self, verified=False):
+        from tkinter import messagebox
+        from autodrive_roboracer.path_settings import settings_text
+        try:
+            snapshot = self.parameter_snapshot(verified)
+            self.parameter_dialog(snapshot, settings_text(snapshot))
+        except Exception as exc:
+            messagebox.showerror('Path parameters', str(exc), parent=self.root)
+
+    def parameter_dialog(self, snapshot, body, title='Recorded path parameters'):
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        try:
+            dialog = tk.Toplevel(self.root)
+            dialog.title(title)
+            dialog.geometry('780x620')
+            frame = ttk.Frame(dialog, padding=10)
+            frame.pack(fill='both', expand=True)
+            text_frame = ttk.Frame(frame)
+            text_frame.pack(fill='both', expand=True)
+            text = tk.Text(text_frame, wrap='word')
+            scroll = ttk.Scrollbar(text_frame, command=text.yview)
+            text.configure(yscrollcommand=scroll.set)
+            scroll.pack(side='right', fill='y')
+            text.pack(side='left', fill='both', expand=True)
+            text.insert('1.0', body)
+            text.configure(state='disabled')
+
+            def load():
+                try:
+                    self.use_parameters(snapshot)
+                    dialog.destroy()
+                except Exception as exc:
+                    messagebox.showerror('Load path parameters', str(exc), parent=dialog)
+
+            buttons = ttk.Frame(frame)
+            buttons.pack(fill='x', pady=(8, 0))
+            ttk.Button(buttons, text='Use these settings', command=load).pack(side='left')
+            ttk.Button(buttons, text='Close', command=dialog.destroy).pack(side='right')
+        except Exception as exc:
+            messagebox.showerror('Path parameters', str(exc), parent=self.root)
 
     def preview_selected_map(self, source):
         import tkinter as tk
@@ -504,7 +645,8 @@ class RacingWindow:
             settings_file = ROOT/'diagnostics/gui_settings.json'
             settings_file.parent.mkdir(parents=True, exist_ok=True)
             temporary = settings_file.with_suffix('.tmp')
-            temporary.write_text(json.dumps(dict(settings, tuning=tuning), indent=2)+'\n', encoding='utf-8')
+            temporary.write_text(json.dumps(dict(settings, tuning=tuning,
+                                                 generator=GENERATORS[self.generator.get()]), indent=2)+'\n', encoding='utf-8')
             temporary.replace(settings_file)
         except Exception as exc:
             self.messages.put(str(exc))
@@ -524,6 +666,7 @@ class RacingWindow:
         self.save_map_button.state(['disabled'])
         self.run_generated_button.state(['disabled'])
         self.delete_generated_button.state(['disabled'])
+        self.suggest_button.state(['disabled'])
         generator = GENERATORS[self.generator.get()]
         self.messages.put(('Path generator: '+self.generator.get()) if action in ('map', 'plan')
                           else 'Saving selected map.' if action == 'save-map'
@@ -547,6 +690,14 @@ class RacingWindow:
     def poll(self):
         while not self.messages.empty():
             message = self.messages.get_nowait()
+            if isinstance(message, tuple) and message[0].startswith('tuning_suggestion'):
+                self.advisor_busy = False
+                self.suggest_button.state(['!disabled'] if not self.busy else ['disabled'])
+                if message[0] == 'tuning_suggestion':
+                    self.show_suggestion(message[1])
+                    message = 'Suggestion ready. Report: '+message[1]['report_file']
+                else:
+                    message = 'Cannot suggest settings: '+message[1]
             if isinstance(message, str) and message.startswith('{'):
                 try:
                     data = json.loads(message)

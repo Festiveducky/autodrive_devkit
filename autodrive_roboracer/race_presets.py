@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -144,6 +145,9 @@ def freeze(library, track, source, map_file, route, controller, parameters,
     from autodrive_roboracer.track_geometry import PlanningConfig, TrackMap, load_validated_path
 
     library, source, route = Path(library), Path(source), Path(route)
+    conversion = float(conversion)
+    if not math.isfinite(conversion) or not 0 < conversion < 1:
+        raise ValueError('Invalid recorded encoder calibration')
     track = safe_name(track)
     library.mkdir(parents=True, exist_ok=True)
     name = safe_name(name or (track+'_'+format(lap_s, '.4f').replace('.', 'p')+'s_' +
@@ -183,6 +187,17 @@ def freeze(library, track, source, map_file, route, controller, parameters,
     (staging/'controller.yaml').write_text(yaml.safe_dump(config))
     for key, filename in parameters.items():
         shutil.copy2(filename, staging/'parameters'/(key+'_parameters.yaml'))
+    # Enforce this at the snapshot boundary too, including callers other than
+    # save_session_best. Replays must never restore tomorrow's global scale.
+    frontend_file = staging/'parameters/frontend_parameters.yaml'
+    frontend = yaml.safe_load(frontend_file.read_text())
+    next(iter(frontend.values()))['ros__parameters'].update(
+        meters_per_encoder_unit=conversion, encoder_calibration_file='',
+        refine_encoder_scale=False)
+    frontend_file.write_text(yaml.safe_dump(frontend))
+    (staging/'encoder_calibration.json').write_text(json.dumps(dict(
+        schema_version=1, meters_per_encoder_unit=conversion,
+        source='recorded effective frontend calibration', frozen=True), indent=2)+'\n')
     for filename in evidence:
         if Path(filename).is_file():
             shutil.copy2(filename, staging/'evidence'/Path(filename).name)
@@ -211,6 +226,7 @@ def freeze(library, track, source, map_file, route, controller, parameters,
                     map_file='map/'+map_file.name, path_file='route/path.npz',
                     speed_profile='route/speed_profile.npz', initial_pose=list(initial_pose),
                     pace_m_s=float(pace), meters_per_encoder_unit=float(conversion),
+                    encoder_calibration_file='encoder_calibration.json',
                     best_unity_lap_s=float(lap_s), collisions=0,
                     source_recording=str(source), notes=list(notes),
                     code_origin='Python runtime frozen when this archive was created')
@@ -272,7 +288,12 @@ def save_session_best(run, library, track):
     import yaml
     frontend = yaml.safe_load((run/'frontend_parameters.yaml').read_text())
     conversion = next(iter(frontend.values()))['ros__parameters']['meters_per_encoder_unit']
-    if conversion <= 0:
+    recorded_calibration = run/'odometry/encoder_calibration.json'
+    if recorded_calibration.exists():
+        # The frontend writes its actual effective value here. A configured
+        # file may have changed since the run, or mapping may have refined it.
+        conversion = json.loads(recorded_calibration.read_text())['meters_per_encoder_unit']
+    elif conversion <= 0:
         calibration = next(iter(frontend.values()))['ros__parameters']['encoder_calibration_file']
         conversion = json.loads(Path(calibration).read_text())['meters_per_encoder_unit']
         if not 0 < conversion < 1:

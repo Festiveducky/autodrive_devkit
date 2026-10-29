@@ -136,12 +136,30 @@ def test_freeze_copies_validated_assets_and_never_overwrites(tmp_path):
     manifest = json.loads((source/'manifest.json').read_text())
     params = {key: source/'parameters'/(key+'_parameters.yaml')
               for key in ('bridge', 'frontend', 'ekf', 'localizer', 'monitor')}
+    import yaml
+    external = tmp_path/'global_calibration.json'
+    external.write_text(json.dumps(dict(meters_per_encoder_unit=.061)))
+    frontend = tmp_path/'frontend.yaml'
+    frontend.write_text(yaml.safe_dump(dict(local_odometry_node=dict(ros__parameters=dict(
+        meters_per_encoder_unit=0., encoder_calibration_file=str(external),
+        refine_encoder_scale=True)))))
+    params['frontend'] = frontend
     args = (tmp_path, 'new_track', source, source/manifest['map_file'], source/'route',
             source/'controller.yaml', params, manifest['initial_pose'], manifest['pace_m_s'],
             .059, 13.2)
     output = freeze(*args, name='new_best')
     assert verify(output) > 10
     assert not list(tmp_path.glob('.staging_*'))
+    recorded = json.loads((output/'encoder_calibration.json').read_text())
+    assert recorded['meters_per_encoder_unit'] == .059 and recorded['frozen']
+    saved_frontend = next(iter(yaml.safe_load(
+        (output/'parameters/frontend_parameters.yaml').read_text()).values()))['ros__parameters']
+    assert saved_frontend['meters_per_encoder_unit'] == .059
+    assert saved_frontend['encoder_calibration_file'] == ''
+    assert saved_frontend['refine_encoder_scale'] is False
+    external.write_text(json.dumps(dict(meters_per_encoder_unit=.065)))
+    assert verify(output) > 10
+    assert json.loads(external.read_text())['meters_per_encoder_unit'] == .065
     validate_envelope(output, json.loads((output/'manifest.json').read_text()))
     with pytest.raises(FileExistsError):
         freeze(*args, name='new_best')
@@ -160,6 +178,17 @@ def test_finished_session_promotes_faster_candidate_and_keeps_original(tmp_path)
     shutil.copytree(source/'route', run/'racing_line')
     for key in ('bridge', 'frontend', 'ekf', 'localizer', 'monitor'):
         shutil.copy2(source/'parameters'/(key+'_parameters.yaml'), run/(key+'_parameters.yaml'))
+    import yaml
+    global_calibration = tmp_path/'current_calibration.json'
+    global_calibration.write_text(json.dumps(dict(meters_per_encoder_unit=.065)))
+    frontend_file = run/'frontend_parameters.yaml'
+    frontend = yaml.safe_load(frontend_file.read_text())
+    next(iter(frontend.values()))['ros__parameters'].update(
+        meters_per_encoder_unit=0., encoder_calibration_file=str(global_calibration))
+    frontend_file.write_text(yaml.safe_dump(frontend))
+    (run/'odometry').mkdir()
+    (run/'odometry/encoder_calibration.json').write_text(
+        json.dumps(dict(meters_per_encoder_unit=.059)))
     shutil.copy2(source/'controller.yaml', run/'driver_2_parameters.yaml')
     (run/'best_candidate.json').write_text(json.dumps(dict(lap_s=13., pace_m_s=manifest['pace_m_s'])))
     events = [dict(phase='mapping', initial_pose=manifest['initial_pose']),
@@ -169,6 +198,9 @@ def test_finished_session_promotes_faster_candidate_and_keeps_original(tmp_path)
     result = save_session_best(run, library, 'track_2')
     assert result['saved']
     assert verify(result['preset']) > 10
+    saved_manifest = json.loads((Path(result['preset'])/'manifest.json').read_text())
+    assert saved_manifest['meters_per_encoder_unit'] == .059
+    assert json.loads(global_calibration.read_text())['meters_per_encoder_unit'] == .065
     assert (old/'manifest.json').read_text() == original
     assert not save_session_best(run, library, 'track_2')['saved']  # equal is not a new best
     events[-1]['phase'] = 'stopped'

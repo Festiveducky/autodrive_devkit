@@ -39,6 +39,9 @@ def generate_saved_map(base, source, output, generator, tuning=None,
     report = json.loads((route/'report.json').read_text())
     record = dict(map_id=item['map_id'], map_source=item['source'], track_id=item['track_id'],
                   generator=generator, tuning=tuning, estimated_lap_s=report['estimated_lap_s'],
+                  planning_settings=dict(planning_timeout=planning_timeout,
+                                         search_seconds=min(search_seconds, .75*planning_timeout),
+                                         progress_interval=progress_interval),
                   simulator_validated=False, diagnostic_source=str(output))
     temporary = route/'generation.tmp'
     temporary.write_text(json.dumps(record, indent=2)+'\n')

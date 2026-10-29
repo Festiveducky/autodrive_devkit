@@ -21,6 +21,8 @@ def main(root=None):
     manifest = json.loads((ROOT/'manifest.json').read_text())
     print(f"Checksums OK: {count} files; recorded best {manifest['best_unity_lap_s']:.4f} s.",
           flush=True)
+    print(f"Saved encoder calibration: {manifest['meters_per_encoder_unit']:.12g} "
+          'm/unit (global calibration is not used).', flush=True)
     if args.verify_only:
         return
 

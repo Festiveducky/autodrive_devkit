@@ -14,5 +14,6 @@
   "source": "saved_profiles/track_2_12p6165s_20261028T023416Z",
   "map_file": "map.yaml",
   "name": "track_2_12p6165s_20261028T023416Z",
-  "map_id": "track_2_12p6165s_20261028T023416Z_7574092358b91fa9"
+  "map_id": "track_2_12p6165s_20261028T023416Z_7574092358b91fa9",
+  "meters_per_encoder_unit": 0.059
 }

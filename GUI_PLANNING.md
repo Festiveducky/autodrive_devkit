@@ -156,3 +156,69 @@ discard a faster valid seed in favor of a slower curvature-only improvement.
 Smoothing and timing QPs also learn dense footprint positions from rejected trials
 instead of repeatedly overlooking the same clearance violations. Final exports
 continue to require all geometric and tracking checks.
+
+Verified saved laps retain their recorded encoder conversion in the manifest and
+frontend parameters, independently of the current global calibration. New archives
+also include a checksummed `encoder_calibration.json`; promotion prefers the
+frontend's run-local calibration output, so later edits to a global file cannot
+change the recorded value. Refinement and external calibration-file loading are
+disabled in the archived frontend. Existing archives retain their original bytes.
+Saving a lap does not change the global calibration used by other workflows.
+
+Use **Generated parameters…** for the selected generated path, or **Saved lap
+parameters…** for the selected verified lap, to inspect recorded safety/speed
+values, generator, available planning budgets, calibration, solver geometry and
+the full controller YAML. Verified inspection checks the archive's checksums.
+The values belong to the selected record, independently of the current GUI fields.
+For verified generated laps the effective controller and recorded runtime overrides
+take precedence over the earlier generation settings.
+
+**Use these settings** copies recovered values into the editable fields and
+selects the recorded generator and map. Adjust values and press **Generate path
+from map** to create a separate candidate. Missing historical fields are labeled
+as unavailable and keep their current GUI values; the known original behaviors
+of the two newer runtime switches are labeled as legacy defaults when needed.
+If the original map is unavailable, select the matching map before generating.
+Archived profiles and calibration are never edited. **Run saved** still uses
+its frozen settings. Regeneration can return a different curve with identical
+settings because the search has a time budget. Future generated records also
+retain their planning timeout, effective search budget and progress interval.
+
+**Suggest next settings…** beside the generator selector analyzes the selected map and
+generator in the background. The dialog shows measured clean-lap results,
+actual collision counts, clearance/tracking stops, input/localization failures,
+and seconds gained or lost versus the preceding measured best. Active and
+interrupted runs are not treated as failed parameter experiments. A promoted
+archive and its source diagnostic run count once. Archives can provide a
+measured result if their source logs have been removed. Other calibrations and
+non-tunable controller configurations are excluded from comparisons.
+
+The advisor groups repeated trials by settings and uses the median of each
+successful run's best clean lap, preferring configurations without recorded
+collisions or clearance stops. When your current GUI settings have clean stable
+measurements, it continues from that tested configuration instead of silently
+resetting other fields to an older fastest configuration. Otherwise the dialog
+explicitly explains its fallback to the best measured baseline. It proposes one bounded, untested parameter
+change at a time, follows measured improving directions, and halves steps
+toward known collision/clearance-stop boundaries. If all measured configurations
+are unstable, it first proposes more wall margin or lower cornering acceleration.
+Input failures are not evidence that a parameter caused a collision. Runtime
+guard switches, calibration and unrelated settings stay as in the baseline.
+
+The proposal is exploratory; no simulator lap-time saving is predicted or
+guaranteed. Different optimized curves, frozen runtime versions and execution
+timing can influence outcomes. Review **Use these settings**, generate a separate
+path and run it yourself. The next suggestion automatically incorporates its
+completed outcome. Reports with the evidence and proposed settings are kept in
+`diagnostics/tuning_suggestions/`. Inspection/proposal never launches a run or
+edits a saved path.
+
+Existing generated candidates and previous suggestion reports also exclude a
+full combination from being suggested again, including candidates without a
+completed run. They are never treated as measured successes or collisions.
+Current GUI values and configurations attempted with input failures are excluded
+from duplicate suggestions too. Once every bounded local option has been
+suggested, the advisor asks you to test a pending candidate or select another
+tested baseline instead of repeating one. Identical individual values can still
+appear in different full combinations; the dialog states the baseline and shows
+all proposed fields so that the actual experiment is clear.

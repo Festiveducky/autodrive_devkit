@@ -68,6 +68,11 @@ def test_all_generators_reuse_one_map_with_same_tuning_and_publish_separate_path
     assert len(records) == 1 and records[0]['generator'] == mode
     assert list_generated(tmp_path, source)[0]['map_id'] == row['map_id']
     route = Path(records[0]['directory'])
+    from autodrive_roboracer.path_settings import read_path_settings
+    recovered = read_path_settings(tmp_path, route)
+    assert recovered['tuning'] == tuning
+    assert not recovered['missing']
+    assert recovered['planning_settings'] == dict(planning_timeout=4., search_seconds=.001, progress_interval=.1)
     vehicle = stored_planning_config(route/'path.npz')
     assert asdict(vehicle) == asdict(planning_vehicle(tuning))
     assert load_validated_path(route/'path.npz', TrackMap.load(saved['map_file']), vehicle)

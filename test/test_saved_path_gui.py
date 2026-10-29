@@ -34,6 +34,7 @@ def window(tmp_path, monkeypatch, tk_root):
     view = gui.RacingWindow(root)
     root.update_idletasks()
     yield view, tmp_path
+    root.withdraw()
     for identity in root.tk.call('after', 'info'):
         root.after_cancel(identity)
     for child in root.winfo_children():
@@ -100,6 +101,116 @@ def test_busy_run_rejects_selection_for_management(window):
     view.refresh()
     assert view.move_button.instate(['disabled'])
     assert view.delete_button.instate(['disabled'])
+
+
+def test_parameters_view_loads_generated_fields_and_preserves_unrecorded_values(window):
+    import json
+    view, base = window
+    folder = base/'saved_maps/example'
+    folder.mkdir(parents=True)
+    (folder/'map.json').write_text(json.dumps(dict(map_id='example', name='example', track_id='track_2',
+        source='diagnostics/original', map_file='map.yaml', clockwise=False,
+        initial_pose=[0, 0, 0], planning_start=[1, 0, 0])))
+    route = base/'generated_paths/example/sprint'
+    route.mkdir(parents=True)
+    (route/'generation.json').write_text(json.dumps(dict(map_id='example', track_id='track_2',
+        map_source='saved_maps/example', generator='straight_sprint', estimated_lap_s=11.123,
+        tuning=dict(acceleration=3., friction=1.2, coast_deceleration=1.7, steering_rate=1.2,
+                    lidar_obstacle_guard=False))))
+    view.refresh()
+    snapshot = view.parameter_snapshot()
+    before = (route/'generation.json').read_bytes()
+    view.tuning_vars['safety_margin'].set(.09)
+    view.use_parameters(snapshot)
+    assert view.tuning_vars['acceleration'].get() == 3.
+    assert view.tuning_vars['safety_margin'].get() == .09
+    assert view.tuning_vars['lidar_obstacle_guard'].get() is False
+    assert view.generator.get() == 'Straight-line sprint'
+    assert view.map_records[view.map_choice.get()] == 'saved_maps/example'
+    persisted = json.loads((base/'diagnostics/gui_settings.json').read_text())
+    assert persisted['tuning']['friction'] == 1.2
+    assert persisted['generator'] == 'straight_sprint'
+    reloaded = type(view)(view.root)
+    assert reloaded.generator.get() == 'Straight-line sprint'
+    assert reloaded.tuning_vars['friction'].get() == 1.2
+    assert (route/'generation.json').read_bytes() == before
+    view.busy = True
+    assert view.parameter_snapshot()['name'] == 'sprint'  # inspection is safe during a run
+    with pytest.raises(ValueError, match='active run'):
+        view.use_parameters(snapshot)
+
+
+def test_saved_parameter_dialog_displays_without_altering_archive(window):
+    from tkinter import ttk
+    view, base = window
+    before = {p: p.read_bytes() for p in (base/'saved_profiles').rglob('*') if p.is_file()}
+    view.saved_parameters_button.invoke()
+    dialogs = [w for w in view.root.winfo_children() if w.winfo_class() == 'Toplevel']
+    assert len(dialogs) == 1
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+    widgets = list(descendants(dialogs[0]))
+    text = next(w for w in widgets if w.winfo_class() == 'Text')
+    assert 'not recorded' in text.get('1.0', 'end')
+    close = next(w for w in widgets if isinstance(w, ttk.Button) and w['text'] == 'Close')
+    close.invoke()
+    assert before == {p: p.read_bytes() for p in before}
+
+
+def test_advisor_runs_in_background_and_waits_for_explicit_load(window, monkeypatch):
+    import threading
+    from autodrive_roboracer import tuning_advisor
+    from test_tuning_advisor import propose, trial, SCOPE
+    view, base = window
+    view.map_records = {'example': 'saved_maps/example'}
+    view.map_choice.set('example')
+    view.generator.set('Minimum lap time (multistart)')
+    result = dict(propose([trial(acceleration=3.)], SCOPE), report_file='report.json')
+    calls, shown = [], []
+    def suggest(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+    class FakeThread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+        def start(self):
+            self.target()
+    monkeypatch.setattr(tuning_advisor, 'suggest_next', suggest)
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    monkeypatch.setattr(view, 'show_suggestion', lambda value: shown.append(value))
+    before = {key: value.get() for key, value in view.tuning_vars.items()}
+    view.suggest_parameters()
+    assert view.advisor_busy and view.suggest_button.instate(['disabled'])
+    view.poll()
+    assert calls == [((base, 'saved_maps/example', 'minimum_time'), dict(current_tuning=before))]
+    assert shown == [result] and not view.advisor_busy
+    assert before == {key: value.get() for key, value in view.tuning_vars.items()}
+    view.use_parameters(result['snapshot'])
+    assert view.tuning_vars['acceleration'].get() == 3.15
+
+
+def test_advisor_failure_releases_button_and_reports_missing_feedback(window, monkeypatch):
+    import threading
+    from autodrive_roboracer import tuning_advisor
+    view, _ = window
+    view.map_records = {'example': 'saved_maps/example'}
+    view.map_choice.set('example')
+    def fail(*args, **kwargs):
+        raise ValueError('No completed clean lap')
+    class FakeThread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+        def start(self):
+            self.target()
+    monkeypatch.setattr(tuning_advisor, 'suggest_next', fail)
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    view.suggest_parameters()
+    view.poll()
+    assert not view.advisor_busy
+    assert not view.suggest_button.instate(['disabled'])
+    assert 'No completed clean lap' in view.text.get('1.0', 'end')
 
 
 def test_timeout_values_reach_worker_and_survive_gui_reload(window, monkeypatch):
@@ -218,20 +329,26 @@ def test_selected_map_preview_updates_on_selection_without_docker(window, monkey
     for name, dimensions in [('first', (100, 60)), ('second', (80, 100))]:
         folder = base/'saved_maps'/name
         folder.mkdir(parents=True)
-        image = tk.PhotoImage(master=view.root, width=dimensions[0], height=dimensions[1])
-        image.put('#ffffff', to=(0, 0, dimensions[0], dimensions[1]))
-        image.put('#000000', to=(0, 0, 6, dimensions[1]))
-        image.write(str(folder/'map image.png'), format='png')
-        (folder/'map.yaml').write_text('image: "map image.png"\nresolution: 0.05\norigin:\n- 0\n- 0\n- 0\n')
+        # Exercise the preview, not Tk's native PNG encoder (unstable when used
+        # repeatedly alongside dialog lifecycle tests on Windows).
+        width, height = dimensions
+        (folder/'map image.pgm').write_bytes(f'P5\n{width} {height}\n255\n'.encode()+
+                                           (b'\0'*6+b'\xff'*(width-6))*height)
+        (folder/'map.yaml').write_text('image: "map image.pgm"\nresolution: 0.05\norigin:\n- 0\n- 0\n- 0\n')
         (folder/'map.json').write_text(json.dumps(dict(map_id=name, name=name, track_id='track_2',
             source='diagnostics/'+name, map_file='map.yaml', clockwise=False,
             initial_pose=[1, 1, 0], planning_start=[1, 1, 0])))
     view.refresh()
+    # Native combobox virtual-event delivery is inconsistent for unmapped
+    # Windows widgets. Exercise the same mapped state as an actual user click.
+    view.root.deiconify()
+    view.root.update()
     for name, dimensions in [('first', (100, 60)), ('second', (80, 100))]:
         label = next(label for label, source in view.map_records.items() if source == 'saved_maps/'+name)
         view.map_choice.set(label)
         view.maps.event_generate('<<ComboboxSelected>>')
         view.root.update_idletasks()
+        assert view._map_original is not None, view.map_summary.get()
         assert (view._map_original.width(), view._map_original.height()) == dimensions
         assert view.map_canvas.find_withtag('map_raster')
         assert view.map_canvas.find_withtag('map_start')

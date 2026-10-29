@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "meters_per_encoder_unit": 0.059,
+  "source": "recorded effective frontend calibration",
+  "frozen": true
+}

@@ -1,5 +1,10 @@
 # Minimum lap time (multistart)
 
+For a complete end-to-end tutorial with equations and locally defined symbols,
+see [How the 12.1423-second lap works](CORE_ALGORITHM_12_1423S.md).
+That case study distinguishes the shared warm-start/knot improvements from the
+later direct search, which did not retain a further improvement in that run.
+
 Reopen `racing_gui.py`, choose the track name and **Minimum lap time (multistart)**,
 then press **Map and race**. This third mode is available alongside Original and
 Straight-line sprint. Run saved uses its archived generator and controller.

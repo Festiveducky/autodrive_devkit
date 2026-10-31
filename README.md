@@ -23,6 +23,11 @@ The **13.2597 s** record and both previous-track records are in `saved_profiles/
 See [SIMULATOR_RUNBOOK.md](SIMULATOR_RUNBOOK.md) for track selection, Unity
 Reset/Autonomous/Connect, console commands and replay limitations.
 
+For the detailed, beginner-accessible mathematical explanation of the **12.1423 s**
+track-2 lap, see [How the core racing algorithm works](CORE_ALGORITHM_12_1423S.md).
+It traces the frozen SLAM/map provenance, minimum-time generation, pure-pursuit
+and PI controllers, validation, timing checks, optimizations, and alternate modes.
+
 ## SETUP
 
 1. Clone the `AutoDRIVE-RoboRacer-Sim-Racing` repository.

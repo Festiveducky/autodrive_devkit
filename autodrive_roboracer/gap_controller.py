@@ -105,9 +105,9 @@ def inflate_obstacles(ranges, angle_increment, clearance):
     return inflated
 
 
-def choose_target(angles, ranges, previous_angle):
+def choose_target(angles, ranges, previous_angle, *, prefer_straight=True):
     """Choose a broad, deep opening, preferring forward travel and continuity."""
-    scores = [distance * (0.75 + 0.25 * math.cos(angle))
+    scores = [distance * ((0.75 + 0.25 * math.cos(angle)) if prefer_straight else 1.)
               for angle, distance in zip(angles, ranges)]
     best = max(scores)
     # Group near-equal rays; aim at the center of a plateau rather than its edge.
@@ -124,7 +124,7 @@ def choose_target(angles, ranges, previous_angle):
     return min(centers, key=lambda i: abs(angles[i] - previous_angle))
 
 
-def compute_command(scan, config, previous_angle=0.0):
+def compute_command(scan, config, previous_angle=0.0, *, prefer_straight=True):
     """Turn a LaserScan-like object into a command without ROS dependencies."""
     geometry = (scan.angle_min, scan.angle_increment, scan.range_min, scan.range_max)
     if (not scan.ranges or not all(math.isfinite(v) for v in geometry)
@@ -147,7 +147,8 @@ def compute_command(scan, config, previous_angle=0.0):
     inflated = inflate_obstacles(ranges, scan.angle_increment, config.clearance)
     indices = [i for i, a in enumerate(angles) if abs(a) <= math.radians(config.forward_angle)]
     target = choose_target([angles[i] for i in indices],
-                           [inflated[i] for i in indices], previous_angle)
+                           [inflated[i] for i in indices], previous_angle,
+                           prefer_straight=prefer_straight)
     index = indices[target]
     angle, distance = angles[index], inflated[index]
     if distance <= config.stop_distance:

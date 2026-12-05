@@ -1,0 +1,115 @@
+{
+  "planner": "validated optimized geometry with capped verification envelope",
+  "generator": "nonlinear_ocp",
+  "estimated_lap_s": 13.191088569451326,
+  "path_length_m": 57.722222886127255,
+  "configuration": {
+    "sample_spacing": 0.15,
+    "smoothing": 0.035,
+    "body_front": 0.4,
+    "body_rear": 0.12,
+    "body_half_width": 0.14,
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "wheelbase": 0.33,
+    "max_steering_angle": 0.52,
+    "validation_spacing": 0.02,
+    "footprint_spacing": 0.025,
+    "max_iterations": 25,
+    "trust_region": 0.08
+  },
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.2417357834119947,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 1.3801663403343574,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 2983,
+    "critical_footprints": [
+      {
+        "parameter": 27.459194650473076,
+        "body_offset": [
+          0.02857142857142858,
+          0.14
+        ]
+      },
+      {
+        "parameter": 27.616666734490128,
+        "body_offset": [
+          0.12761904761904763,
+          0.14
+        ]
+      },
+      {
+        "parameter": 27.81350683951144,
+        "body_offset": [
+          -0.07047619047619047,
+          0.14
+        ]
+      },
+      {
+        "parameter": 27.301722566456025,
+        "body_offset": [
+          0.17714285714285716,
+          0.14
+        ]
+      },
+      {
+        "parameter": 27.144250482438977,
+        "body_offset": [
+          0.32571428571428573,
+          0.14
+        ]
+      },
+      {
+        "parameter": 26.986778398421926,
+        "body_offset": [
+          0.2761904761904762,
+          0.14
+        ]
+      },
+      {
+        "parameter": 26.829306314404878,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 27.970978923528488,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      }
+    ],
+    "planned_steering_rate_rad_s": 1.149328771180214,
+    "tracking_angle_valid": true
+  },
+  "planned_straights": {
+    "straight_curvature_threshold_per_m": 0.1,
+    "total_straight_m": 18.907625640677416,
+    "longest_straight_m": 11.512465506374406,
+    "peak_speed_m_s": 5.0,
+    "straight_peak_speed_m_s": 5.0
+  },
+  "simulation_validated": false,
+  "source_path_sha256": "11f6f444cac0bd3a148fb61b6e7c01cc0cfb5336be24b562b2a6ba3075ae4133",
+  "controller_config_sha256": "55287d672a29135cc48e03a2c3628b36688b504f7cdfe5b168e3dbc5de849d24",
+  "velocity_limits": {
+    "maximum": 5.0,
+    "friction": 1.1,
+    "grip_fraction": 0.96,
+    "lateral_acceleration": 6.4,
+    "acceleration": 3.5,
+    "deceleration": 4.5,
+    "steering_rate": 1.15,
+    "wheelbase": 0.33,
+    "strategy": "nonlinear_ocp",
+    "maximum_turn_speed": 5.0
+  },
+  "purpose": "5m/s progression after three clean 4m/s laps; same optimized geometry"
+}

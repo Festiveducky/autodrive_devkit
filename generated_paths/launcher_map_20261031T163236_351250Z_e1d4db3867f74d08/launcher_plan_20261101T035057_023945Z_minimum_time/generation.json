@@ -1,0 +1,28 @@
+{
+  "map_id": "launcher_map_20261031T163236_351250Z_e1d4db3867f74d08",
+  "map_source": "saved_maps/launcher_map_20261031T163236_351250Z_e1d4db3867f74d08",
+  "track_id": "track_3",
+  "generator": "minimum_time",
+  "tuning": {
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "maximum_speed": 12.0,
+    "maximum_turn_speed": 12.0,
+    "lateral_acceleration": 6.4,
+    "friction": 1.1,
+    "grip_fraction": 0.96,
+    "acceleration": 3.5,
+    "coast_deceleration": 4.5,
+    "steering_rate": 1.5,
+    "trust_speed_profile": true,
+    "lidar_obstacle_guard": true
+  },
+  "estimated_lap_s": 11.183153844510636,
+  "planning_settings": {
+    "planning_timeout": 240.0,
+    "search_seconds": 180.0,
+    "progress_interval": 10.0
+  },
+  "simulator_validated": false,
+  "diagnostic_source": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_plan_20261101T035057_023945Z"
+}

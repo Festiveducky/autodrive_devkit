@@ -14,6 +14,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize
 from autodrive_roboracer.planning_diagnostics import announce, validation_details
+from autodrive_roboracer.corner_exit import corner_exit_seeds
 
 from autodrive_roboracer.lap_time_sqp import optimize_time_line, timed_path
 from autodrive_roboracer.minimum_curvature import path_from_offsets
@@ -32,7 +33,7 @@ def periodic_basis(phase, count):
 
 def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                           steering_limit=.52, steering_rate=1., max_iterations=30,
-                          max_seconds=180., target_lap_s=6.5, progress=None):
+                          max_seconds=600., target_lap_s=6.5, progress=None):
     if (not math.isfinite(max_seconds) or max_seconds <= 0
             or not math.isfinite(target_lap_s) or target_lap_s <= 0):
         raise ValueError('minimum-time budget and target must be positive and finite')
@@ -42,7 +43,8 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
     # Establish a competitive feasible incumbent before exploring other basins.
     best_path, best_alpha, report = optimize_time_line(
         grid, corridor, config, limits, initial_offsets, steering_limit, steering_rate,
-        max_iterations=min(12, max_iterations), steering_rate_fraction=1., max_seconds=max_seconds,
+        max_iterations=min(12, max_iterations), steering_rate_fraction=1., max_seconds=.35*max_seconds,
+        straight_sprint=True,
         progress=progress)
     corridor = replace(corridor, reference=PeriodicPath(
         corridor.reference.points, np.array(report['reference_knots'])))
@@ -64,6 +66,9 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
     phase = corridor.reference.knots[:-1]/corridor.reference.period
 
     class BudgetExpired(Exception):
+        pass
+
+    class SeedBudgetExpired(Exception):
         pass
 
     def check_budget():
@@ -106,11 +111,26 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
     # Coarse controls move entire corner entries/exits; finer controls refine
     # apex placement. Three starts at the coarse scale explore distinct basins.
     bend = corridor.reference.evaluate(corridor.reference.knots[:-1])[2]
+    exit_proposals = corner_exit_seeds(corridor, best_alpha, lower, upper)
+    ranked = sorted((timed_path(path_from_offsets(corridor, a), limits)[0], label, a)
+                    for label, a in exit_proposals)
+    # Reserve time for alternative basins: previously warm-start smoothing could
+    # consume the entire budget before any direct minimum-time search ran.
+    exit_history = []
+    for seconds, label, alpha in ranked:
+        if time.monotonic()-started >= max_seconds:
+            break
+        before = best_time
+        retain(alpha, label)
+        exit_history.append(dict(proposal=label, estimated_lap_s=seconds,
+                                 retained=bool(best_time < before)))
     seeds = [best_alpha.copy(), best_alpha*.5,
              np.clip(best_alpha+.18*np.tanh(bend/.2), lower, upper)]
+    seeds += [alpha for _, _, alpha in ranked[:3]]
     termination = 'search_complete'
     try:
-        for count in sorted(set(min(n, value) for value in (12, 24, 48, 96))):
+        resolutions = sorted(set(min(n, value) for value in (12, 24, 48, 96)))
+        for resolution, count in enumerate(resolutions):
             stage_seeds = seeds if count == min(n, 12) else [best_alpha.copy()]
             basis = periodic_basis(phase, count)
             # Precompute geometry responses to reduced controls. Evaluations do
@@ -128,6 +148,9 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                 check_budget()
                 label = f'{count}_controls_seed_{seed_id}'
                 search_started = time.monotonic()
+                search_deadline = min(started+max_seconds, search_started+max(
+                    .01, (started+max_seconds-search_started)/(len(stage_seeds)-seed_id
+                              +int(resolution+1 < len(resolutions)))))
                 announce('direct_search', 'started', search=label, controls=count,
                          seed=seed_id, starts_at_resolution=len(stage_seeds),
                          remaining_budget_s=max(0., max_seconds-(search_started-started)))
@@ -140,6 +163,8 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                 def evaluate(x):
                     nonlocal cache_x, cache_value
                     check_budget()
+                    if time.monotonic() >= search_deadline:
+                        raise SeedBudgetExpired()
                     if cache_x is not None and np.array_equal(cache_x, x):
                         return cache_value
                     p, tangent, second = [base[d]+response[d]@x for d in range(3)]
@@ -169,12 +194,16 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
                         announce('direct_candidate', 'rejected', search=label,
                                  reason='collocation constraints', minimum_constraint=float(constraints.min()))
 
-                result = minimize(lambda x: evaluate(x)[0], np.zeros(count), method='SLSQP',
-                                  bounds=[(-.6, .6)]*count,
-                                  constraints=[dict(type='ineq', fun=lambda x: evaluate(x)[1])],
-                                  callback=callback,
-                                  options=dict(maxiter=max_iterations, ftol=2e-6, eps=2e-5))
-                callback(result.x)
+                try:
+                    result = minimize(lambda x: evaluate(x)[0], np.zeros(count), method='SLSQP',
+                                      bounds=[(-.6, .6)]*count,
+                                      constraints=[dict(type='ineq', fun=lambda x: evaluate(x)[1])],
+                                      callback=callback,
+                                      options=dict(maxiter=max_iterations, ftol=2e-6, eps=2e-5))
+                    callback(result.x)
+                except SeedBudgetExpired:
+                    history.append(dict(stage=label, termination='basin time share'))
+                    continue
                 history.append(dict(stage=label, solver_success=bool(result.success),
                                     solver_message=str(result.message), evaluations=int(result.nfev)))
                 announce('direct_search', 'completed', search=label, success=bool(result.success),
@@ -186,13 +215,14 @@ def optimize_minimum_time(grid, corridor, config, limits, initial_offsets,
     announce('minimum_time_search', 'completed', reason=termination,
              best_estimated_lap_s=best_time, elapsed_s=time.monotonic()-started)
     report.update(planner='multistart_direct_minimum_time', estimated_lap_s=best_time,
+                  search_budget_seconds=max_seconds, warm_start_search_budget_seconds=.35*max_seconds,
                   optimized=bool(best_time < report['baseline_estimated_lap_s']-1e-4),
                   fallback_used=bool(best_time >= report['baseline_estimated_lap_s']-1e-4),
                   improvement_fraction=1-best_time/report['baseline_estimated_lap_s'],
                   warm_start_estimated_lap_s=warm_time, target_lap_s=target_lap_s,
                   target_reached_in_model=bool(best_time <= target_lap_s),
                   target_gap_s=max(0., best_time-target_lap_s), validation=best_check,
-                  direct_search=history, termination=termination,
+                  direct_search=history, corner_exit_proposals=exit_history, termination=termination,
                   planning_seconds=time.monotonic()-started,
                   limitation='local multistart search; target is not a simulator-time guarantee')
     return best_path, best_alpha, report

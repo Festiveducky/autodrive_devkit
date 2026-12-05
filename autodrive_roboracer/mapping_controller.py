@@ -50,11 +50,13 @@ class SpeedConfig:
 class SpeedController:
     """PI with anti-windup, curvature and stopping-distance speed envelopes."""
 
-    def __init__(self, config=None, continuous=False, throttle_fall_rate=.1):
+    def __init__(self, config=None, continuous=False, throttle_fall_rate=.1,
+                 braking_integral_recovery=False):
         self.config = config or SpeedConfig()
         if not math.isfinite(throttle_fall_rate) or throttle_fall_rate <= 0:
             raise ValueError('throttle fall rate must be positive and finite')
         self.continuous, self.throttle_fall_rate = continuous, throttle_fall_rate
+        self.braking_integral_recovery = braking_integral_recovery
         self.reset()
 
     def reset(self, measured_speed=0.0):
@@ -62,7 +64,8 @@ class SpeedController:
         self.reference = max(0.0, min(self.config.target_speed, measured_speed))
         self.previous_throttle = 0.0
 
-    def step(self, speed, steering, clearance, dt, healthy=True, trust_target=False):
+    def step(self, speed, steering, clearance, dt, healthy=True, trust_target=False,
+             envelope_target=False):
         """Return throttle and limited reference; zero throttle means coast, not brake."""
         c = self.config
         if (not healthy or not all(math.isfinite(x) for x in
@@ -78,13 +81,22 @@ class SpeedController:
         desired = min(c.target_speed, stopping, corner) if not trust_target else c.target_speed
         old_reference = self.reference
         self.reference = desired if trust_target else min(desired, self.reference + c.acceleration * dt)
-        if self.continuous and desired >= .05 and not trust_target:
+        # The spatial envelope already budgets braking distance. Delaying a
+        # falling target here spends that distance twice and can carry excess
+        # speed into the bend. Only rising targets need a reachability ramp.
+        if self.continuous and desired >= .05 and not (trust_target or envelope_target):
             self.reference = max(self.reference, old_reference-c.coast_deceleration*dt)
         if desired < 0.05:
             self.integral = 0.0
             self.previous_throttle = 0.0
             return 0.0, self.reference
         error = self.reference - speed
+        if (self.braking_integral_recovery and envelope_target
+                and error > .25 and self.integral < 0.):
+            # A negative braking correction must not persist through an apex
+            # undershoot. Release it over 0.2 s even when throttle slew is active;
+            # retain learned steady-speed trim and all existing actuator limits.
+            self.integral *= math.exp(-dt/.2)
         if not self.continuous and speed > self.reference + 0.25:
             # Retain negative correction for excessive feed-forward instead of
             # resetting it every coast interval and creating a speed limit cycle.
@@ -97,6 +109,8 @@ class SpeedController:
         limit = min(c.max_throttle, self.previous_throttle + c.throttle_rise_rate * dt)
         lower = (max(0., self.previous_throttle-self.throttle_fall_rate*dt)
                  if self.continuous else 0.)
+        if envelope_target and speed > self.reference + .25:
+            lower = 0.  # Permit immediate lift-off when above the safe target.
         throttle = max(lower, min(limit, raw))
         if (lower < raw < limit or (raw >= limit and error < 0)
                 or (raw <= lower and error > 0)):

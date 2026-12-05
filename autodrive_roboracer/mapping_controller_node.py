@@ -7,28 +7,35 @@ import signal
 import time
 from dataclasses import replace
 
+import numpy as np
+
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.executors import ExternalShutdownException
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, OccupancyGrid
+from tf2_ros import Buffer, TransformListener, TransformException
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32, String
 from std_srvs.srv import SetBool, Trigger
 
 from autodrive_roboracer.gap_controller import ControllerConfig
-from autodrive_roboracer.mapping_gap import compute_mapping_command, arc_clearance
+from autodrive_roboracer.mapping_gap import compute_mapping_command, arc_clearance, MappingCommand
+from autodrive_roboracer.mapping_exploration import MapExplorer
+from autodrive_roboracer.mapping_drivers import MAPPING_MODES, WallFollower, follow_gap_command
+from autodrive_roboracer.local_odometry import compose, rotation
 from autodrive_roboracer.mapping_controller import SpeedConfig, SpeedController, conservative_scan
 from autodrive_roboracer.track_geometry import PlanningConfig
 
 
 class MappingControllerNode(Node):
-    """Reuse clearance-aware gap steering; replace open-loop throttle with speed PI."""
+    """Selectable mapping steering with measured speed and LiDAR/SLAM safety gates."""
 
     def __init__(self):
         super().__init__('mapping_controller')
         for key, value in {'enabled': False, 'require_slam': True,
+                           'mapping_mode': 'wall_follow',
                            'wall_clearance': 0.25,
                            'handoff_body_margin': .08,
                            'output_dir': str(Path.home() / 'roboracer_mapping')}.items():
@@ -45,6 +52,10 @@ class MappingControllerNode(Node):
         self.handoff_steering_time = -math.inf
         self.normal_speed_config = self.speed_loop.config
         self.require_slam = bool(self.get_parameter('require_slam').value)
+        self.mapping_mode = str(self.get_parameter('mapping_mode').value)
+        if self.mapping_mode not in MAPPING_MODES:
+            raise ValueError('unknown mapping controller')
+        self.wall_follower = WallFollower()
         self.steering_config = ControllerConfig(
             clearance=float(self.get_parameter('wall_clearance').value),
             min_lookahead=.45, max_lookahead=1.0)
@@ -55,18 +66,28 @@ class MappingControllerNode(Node):
         self.handoff_steering_config = replace(
             self.steering_config, clearance=vehicle.body_half_width+margin)
         self.scan = self.odom = None
+        self.raw_scan = None
         self.filtered_speed = None
         self.scan_time = self.odom_time = self.health_time = -math.inf
         self.health = {}
         self.map_health = {}
         self.map_health_time = -math.inf
         self.previous_angle = 0.0
+        self.explorer = MapExplorer(self.steering_config.clearance)
+        self.history = []
+        self.grid_time = self.last_plan = -math.inf
+        self.map_revision = 0
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, None, spin_thread=True)
         self.last_steering = 0.0
         self.disabled_at = -math.inf
         self.last_tick = time.monotonic()
         self.last_epoch = None
         root = Path(str(self.get_parameter('output_dir').value)).expanduser()
         root.mkdir(parents=True, exist_ok=True)
+        self.output_dir = root
+        self.grid_message = None
+        self.navigation_file = root / f'exploration_{time.time_ns()}.jsonl'
         self.log = (root / f'control_{time.time_ns()}.jsonl').open('x')
         self.throttle_pub = self.create_publisher(
             Float32, '/autodrive/roboracer_1/throttle_command', 1)
@@ -78,6 +99,8 @@ class MappingControllerNode(Node):
         self.create_subscription(Odometry, '/local_odometry/filtered', self.on_odom, 1)
         self.create_subscription(String, '/local_odometry/status', self.on_health, 1)
         self.create_subscription(String, '/mapping_session/status', self.on_map_health, 1)
+        self.create_subscription(OccupancyGrid, '/map', self.on_grid,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_service(SetBool, '/mapping_controller/enable', self.enable)
         self.create_service(Trigger, '/mapping_controller/finish', self.finish)
         self.create_service(Trigger, '/mapping_controller/prepare_handoff', self.prepare_handoff)
@@ -87,6 +110,7 @@ class MappingControllerNode(Node):
         self.create_timer(0.05, self.tick)
 
     def on_scan(self, msg):
+        self.raw_scan = msg
         self.scan, self.scan_time = conservative_scan(msg), time.monotonic()
 
     def on_odom(self, msg):
@@ -116,6 +140,10 @@ class MappingControllerNode(Node):
 
     def enable(self, request, response):
         self.enabled = request.data
+        self.previous_angle = 0.
+        self.explorer.reset()
+        self.history = []
+        self.last_plan = -math.inf
         self.finishing = False
         self.handoff_preparing = False
         self.speed_loop.config = self.normal_speed_config
@@ -126,6 +154,51 @@ class MappingControllerNode(Node):
         response.success = True
         response.message = 'armed; waiting for healthy inputs' if self.enabled else 'coasting stop'
         return response
+
+    def on_grid(self, msg):
+        try:
+            if msg.header.frame_id != 'map':
+                raise ValueError('exploration grid must use the map frame')
+            q = msg.info.origin.orientation
+            self.explorer.update_grid(np.asarray(msg.data).reshape(msg.info.height, msg.info.width),
+                                      msg.info.resolution,
+                                      [msg.info.origin.position.x, msg.info.origin.position.y],
+                                      2*math.atan2(q.z, q.w))
+            self.grid_time = time.monotonic()
+            self.grid_message = msg
+            self.map_revision += 1
+        except (ValueError, TypeError):
+            self.grid_time = -math.inf
+
+    def exploration_command(self, now):
+        if now-self.grid_time > 3.:
+            return MappingCommand(reason='waiting for fresh SLAM exploration grid')
+        try:
+            transform = self.buffer.lookup_transform('map', 'odom', rclpy.time.Time())
+            t, q = transform.transform.translation, transform.transform.rotation
+            correction = np.array([t.x, t.y, 2*math.atan2(q.z, q.w)])
+        except TransformException:
+            return MappingCommand(reason='waiting for SLAM exploration transform')
+        p, q = self.odom.pose.pose.position, self.odom.pose.pose.orientation
+        local = np.array([p.x, p.y, 2*math.atan2(q.z, q.w)])
+        pose = compose(correction, local)
+        if not self.history or np.linalg.norm(local[:2]-self.history[-1]) >= .15:
+            self.history.append(local[:2].copy())
+        if now-self.last_plan >= .5:
+            msg = self.grid_message
+            q = msg.info.origin.orientation
+            self.explorer.update_grid(np.asarray(msg.data).reshape(msg.info.height, msg.info.width),
+                msg.info.resolution, [msg.info.origin.position.x, msg.info.origin.position.y],
+                2*math.atan2(q.z, q.w), scan=self.raw_scan, pose=pose)
+            # Reproject all visited positions together when SLAM corrects odometry.
+            history = np.asarray(self.history) @ rotation(correction[2]).T+correction[:2]
+            self.explorer.plan(pose, history)
+            self.last_plan = time.monotonic()
+            with self.navigation_file.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps(dict(event='exploration_plan', pose=pose.tolist(),
+                    mode=self.explorer.mode, reason=self.explorer.reason,
+                    map_revision=self.map_revision, path=self.explorer.path.tolist()))+'\n')
+        return self.explorer.command(self.scan, self.steering_config, pose, self.last_steering)
 
     def on_map_health(self, msg):
         try:
@@ -195,8 +268,15 @@ class MappingControllerNode(Node):
                     or not self.map_health.get('tracking_valid', False)):
                 healthy, reason = False, 'scan/map agreement unavailable'
         if healthy:
-            command = compute_mapping_command(
-                self.scan, self.steering_config, self.previous_angle)
+            if self.handoff_preparing or self.finishing:
+                command = compute_mapping_command(
+                    self.scan, self.steering_config, self.previous_angle)
+            elif self.mapping_mode == 'wall_follow':
+                command = self.wall_follower.command(self.scan, self.steering_config)
+            elif self.mapping_mode == 'follow_gap':
+                command = follow_gap_command(self.scan, self.steering_config, self.previous_angle)
+            else:
+                command = self.exploration_command(now)
             if self.handoff_preparing and not self.finishing and abs(speed) <= .45:
                 if self.handoff_steering is None or now-self.handoff_steering_time > .3:
                     command.reason = 'waiting for fresh parking steering'
@@ -244,6 +324,7 @@ class MappingControllerNode(Node):
                   'throttle': throttle, 'steering': steering}
         record['clearance_m'] = clearance
         record['handoff_preparing'] = self.handoff_preparing
+        record['navigation_mode'] = self.mapping_mode
         text = json.dumps(record, allow_nan=False)
         self.status_pub.publish(String(data=text))
         self.log.write(text + '\n')
@@ -263,6 +344,13 @@ def main(args=None):
     finally:
         if node is not None:
             node.publish(0, 0)
+            if node.grid_message is not None:
+                msg = node.grid_message
+                q = msg.info.origin.orientation
+                (node.output_dir/'exploration_grid.json').write_text(json.dumps(dict(
+                    width=msg.info.width, height=msg.info.height, resolution=msg.info.resolution,
+                    origin=[msg.info.origin.position.x, msg.info.origin.position.y],
+                    yaw=2*math.atan2(q.z, q.w), data=list(msg.data))), encoding='utf-8')
             node.log.close()
             node.destroy_node()
         if rclpy.ok():

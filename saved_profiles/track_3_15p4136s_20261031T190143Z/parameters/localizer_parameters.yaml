@@ -1,0 +1,9 @@
+map_localization:
+  ros__parameters:
+    initial_pose:
+    - 1.4100590506965958e-08
+    - 4.3649394748546136e-05
+    - 4.5985736107923e-07
+    map_file: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_run-generated_20261031T185012_783677Z/mapping/map.yaml
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_run-generated_20261031T185012_783677Z/localization
+    use_sim_time: true

@@ -11,6 +11,20 @@ from autodrive_roboracer.local_odometry import EncoderScale, WheelTracker, Timed
 
 @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS imports')
 class MotionPriorTests(unittest.TestCase):
+    def test_inertial_prediction_seeds_icp_when_wheels_lock(self):
+        from autodrive_roboracer.local_odometry_node import LocalOdometryNode
+        from autodrive_roboracer.longitudinal_velocity import LongitudinalVelocity
+        state = self.state(distance=0.)
+        state.use_observer = True
+        state.longitudinal = LongitudinalVelocity()
+        state.longitudinal.imu(9.95, 0., 0.)
+        state.longitudinal.wheel(10., 2.)
+        for t in np.arange(10., 10.151, .025):
+            state.longitudinal.imu(float(t), -2., 0.)
+        prior = LocalOdometryNode.motion_prior(state, 10., 10.1, prefer_wheels=True)
+        self.assertGreater(prior[0], .16)
+        self.assertLess(prior[0], .21)
+
     def state(self, distance=.38):
         wheels = WheelTracker()
         for side in ('left', 'right'):

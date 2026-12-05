@@ -20,6 +20,7 @@ from autodrive_roboracer.local_odometry import compose, inverse, scan_points
 from autodrive_roboracer.map_matching import StaticMapMatcher, MapLocalizer
 from autodrive_roboracer.track_geometry import TrackMap
 from autodrive_roboracer.ros_timing import wall_timer
+from autodrive_roboracer.localization_motion import EKFMotionPrior
 
 
 class MapLocalizationNode(Node):
@@ -29,6 +30,11 @@ class MapLocalizationNode(Node):
         self.declare_parameter('initial_pose', [0., 0., 0.])
         self.declare_parameter('reset_pose', [0., 0., 0.])
         self.declare_parameter('output_dir', '/tmp/map_localization')
+        self.declare_parameter('use_ekf_motion_prior', False)
+        self.declare_parameter('race_completion_mode', False)
+        self.race_completion_mode = bool(self.get_parameter('race_completion_mode').value)
+        self.use_ekf_motion_prior = bool(self.get_parameter('use_ekf_motion_prior').value)
+        self.fused_motion = EKFMotionPrior()
         self.grid = TrackMap.load(str(self.get_parameter('map_file').value))
         self.initial = np.array(self.get_parameter('initial_pose').value, dtype=float)
         self.reset_pose = np.array(self.get_parameter('reset_pose').value, dtype=float)
@@ -59,7 +65,12 @@ class MapLocalizationNode(Node):
                                  lambda m: self.scans.append((time.monotonic(), m)),
                                  qos_profile_sensor_data)
         self.create_subscription(String, '/local_odometry/status', self.on_odometry_health, 1)
+        self.create_subscription(Odometry, '/local_odometry/filtered', self.on_fused_motion,
+                                 qos_profile_sensor_data)
         self.create_subscription(Odometry, '/local_odometry/lidar_odometry',
+                                 lambda m: self.raw_poses.append(m),
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(Odometry, '/local_odometry/predicted_odometry',
                                  lambda m: self.raw_poses.append(m),
                                  QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         root = Path(str(self.get_parameter('output_dir').value))
@@ -80,7 +91,9 @@ class MapLocalizationNode(Node):
     def process(self):
         if not self.odometry_valid:
             return
-        for receipt, scan in self.scans:
+        # Under load, work on the newest ready scan instead of draining stale fits.
+        candidates = reversed(self.scans) if self.use_ekf_motion_prior else self.scans
+        for receipt, scan in candidates:
             key = (scan.header.stamp.sec, scan.header.stamp.nanosec)
             if self.last_processed is not None and key <= self.last_processed:
                 continue
@@ -91,7 +104,7 @@ class MapLocalizationNode(Node):
             raw = next((p for p in reversed(self.raw_poses)
                         if p.header.stamp == scan.header.stamp and p.header.frame_id == 'odom'
                         and p.child_frame_id == 'roboracer_1'), None)
-            if raw is None:
+            if raw is None and not self.use_ekf_motion_prior:
                 continue
             if not self.buffer.can_transform('roboracer_1', 'lidar', stamp):
                 continue
@@ -99,14 +112,22 @@ class MapLocalizationNode(Node):
             try:
                 mount = self.planar(self.buffer.lookup_transform(
                     'roboracer_1', 'lidar', stamp).transform)
-                p, q = raw.pose.pose.position, raw.pose.pose.orientation
-                raw_base = np.array([p.x, p.y, 2*math.atan2(q.z, q.w)])
+                if self.use_ekf_motion_prior:
+                    raw_base = self.fused_motion.at(stamp.nanoseconds/1e9)
+                    if raw_base is None:
+                        continue
+                else:
+                    p, q = raw.pose.pose.position, raw.pose.pose.orientation
+                    raw_base = np.array([p.x, p.y, 2*math.atan2(q.z, q.w)])
                 raw_sensor = compose(raw_base, mount)
                 if self.localizer is None:
                     mount = self.planar(self.buffer.lookup_transform(
                         'roboracer_1', 'lidar', stamp).transform)
                     self.localizer = MapLocalizer(self.matcher, compose(self.initial, mount),
-                                                  allow_partial=True)
+                                                  allow_partial=True,
+                                                  translation_innovation_gate=(
+                                                      1. if self.use_ekf_motion_prior else .15),
+                                                  accept_valid_local_fits=self.race_completion_mode)
                 points = scan_points(scan.ranges, scan.angle_min, scan.angle_increment,
                                      scan.range_min, scan.range_max)
                 # Use continuous raw scan odometry only as an ICP initialization.
@@ -130,9 +151,12 @@ class MapLocalizationNode(Node):
                                 'predicted_sensor_pose': self.localizer.predicted_pose.tolist(),
                                 'matched_sensor_pose': result.motion.tolist(),
                                 'raw_sensor_pose': raw_sensor.tolist(),
-                                'prior_source': 'raw_scan_odometry',
+                                'prior_source': ('integrated_ekf_twist' if self.use_ekf_motion_prior
+                                                 else 'raw_scan_odometry'),
                                 'innovation_m_rad': self.localizer.innovation,
                                 'correction_confirmations': self.localizer.confirmations,
+                                'translation_innovation_gate_m': self.localizer.translation_innovation_gate,
+                                'post_fit_confirmation_enabled': not self.race_completion_mode,
                                 'match_s': time.monotonic()-started,
                                 'scan_delivery_age_s': (self.get_clock().now().nanoseconds/1e9
                                                         - stamp.nanoseconds/1e9)}
@@ -161,6 +185,17 @@ class MapLocalizationNode(Node):
             # running a burst of old updates through the controller's CPU budget.
             break
 
+    def on_fused_motion(self, message):
+        if not self.use_ekf_motion_prior or message.child_frame_id != 'roboracer_1':
+            return
+        velocity = message.twist.twist
+        variance = message.twist.covariance[0]
+        if (not math.isfinite(variance) or variance < 0
+                or (variance >= 1. and not self.race_completion_mode)):
+            return
+        self.fused_motion.observe(message.header.stamp.sec+message.header.stamp.nanosec/1e9,
+                                  [velocity.linear.x, velocity.linear.y, velocity.angular.z])
+
     def on_odometry_health(self, message):
         state = json.loads(message.data)
         epoch = state.get('epoch')
@@ -170,12 +205,18 @@ class MapLocalizationNode(Node):
             self.last_good = -math.inf
             self.scans.clear()
             self.raw_poses.clear()
+            self.fused_motion = EKFMotionPrior()
             self.pending_corrections.clear()
             self.last_tf_stamp = None
             self.quality = {'valid': False,
                             'reason': 'odometry reset; relocalizing at initial pose'}
         self.epoch = epoch
-        self.odometry_valid = bool(state.get('tracking_valid') and not state.get('reset_pending'))
+        # In completion mode, scan-odometry rejection must not veto a fit whose
+        # independent EKF prior is available. process() checks its timestamped
+        # motion directly; unavailable EKF history simply cannot supply a prior.
+        available = (True if self.race_completion_mode else
+                     state.get('tracking_valid') or state.get('motion_prediction_valid'))
+        self.odometry_valid = bool(available and not state.get('reset_pending'))
 
     def publish_transform(self):
         for stamp, matched in reversed(self.pending_corrections):

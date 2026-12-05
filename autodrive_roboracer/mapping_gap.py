@@ -17,7 +17,7 @@ class MappingCommand(DriveCommand):
     path_clearance: float = 0.
 
 
-def arc_clearance(scan, steering, config, horizon=2.):
+def arc_clearance(scan, steering, config, horizon=2., *, lidar_to_rear=.2733):
     """Swept rectangle against scan hits, with a visibility check ahead of the car.
 
     Uses the existing vehicle footprint and LiDAR mounting offset. Unknown rays
@@ -33,9 +33,9 @@ def arc_clearance(scan, steering, config, horizon=2.):
     curvature = math.tan(steering*config.max_steering_angle)/config.wheelbase
     yaw = curvature*travel
     if abs(curvature) < 1e-8:
-        x, y = travel-.2733, np.zeros_like(travel)
+        x, y = travel-lidar_to_rear, np.zeros_like(travel)
     else:
-        x, y = np.sin(yaw)/curvature-.2733, (1-np.cos(yaw))/curvature
+        x, y = np.sin(yaw)/curvature-lidar_to_rear, (1-np.cos(yaw))/curvature
     cosine, sine = np.cos(yaw), np.sin(yaw)
     margin = max(.03, config.clearance-.14)
     blocked = np.zeros(len(travel), dtype=bool)

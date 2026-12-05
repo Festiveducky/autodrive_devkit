@@ -115,6 +115,25 @@ class SpeedTests(unittest.TestCase):
         self.assertGreaterEqual(throttle, .175)
         self.assertLess(throttle, .18)
 
+    def test_braking_memory_releases_during_apex_undershoot_without_changing_slew(self):
+        controllers = [SpeedController(SpeedConfig(target_speed=2.5, speed_ceiling=12.,
+                       throttle_rise_rate=.1), continuous=True,
+                       braking_integral_recovery=enabled) for enabled in (False, True)]
+        for controller in controllers:
+            controller.integral, controller.previous_throttle = -1.2, .01
+            previous = .01
+            for _ in range(20):
+                throttle, _ = controller.step(1., 0., 100., .05, trust_target=True,
+                                              envelope_target=True)
+                self.assertLessEqual(throttle-previous, .005+1e-10)
+                previous = throttle
+        self.assertGreater(controllers[1].integral, -.01)
+        self.assertLess(controllers[0].integral, -.1)
+        # Steady-speed feedforward trim must survive; no reset at every apex.
+        controllers[1].integral = -.1
+        controllers[1].step(2.5, 0., 100., .05, trust_target=True, envelope_target=True)
+        self.assertAlmostEqual(controllers[1].integral, -.1)
+
     def test_continuous_target_changes_respect_both_slew_limits(self):
         config = SpeedConfig(target_speed=5., speed_ceiling=12., acceleration=1.5,
                              coast_deceleration=1.5, lateral_acceleration=8.5,

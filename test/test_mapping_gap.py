@@ -50,8 +50,9 @@ def test_solid_wall_invalid_beams_and_too_late_turn_remain_blocked():
     assert compute_mapping_command(scan, config).reason != 'driving'
 
 
-def test_open_straight_preserves_straight_gap_behavior():
+@pytest.mark.parametrize('previous_angle', [-1.6, 0., 1.6])
+def test_open_straight_preserves_straight_gap_behavior(previous_angle):
     scan = hairpin_scan(0., approach=5.)
-    command = compute_mapping_command(scan, ControllerConfig(clearance=.25))
+    command = compute_mapping_command(scan, ControllerConfig(clearance=.25), previous_angle)
     assert command.reason == 'driving'
     assert abs(command.steering) < .05

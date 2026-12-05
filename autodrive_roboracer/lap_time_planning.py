@@ -23,6 +23,7 @@ from autodrive_roboracer.track_geometry import (
 from autodrive_roboracer.track_planning import arc_samples
 from autodrive_roboracer.straight_sprint import straight_metrics
 from autodrive_roboracer.minimum_time import optimize_minimum_time
+from autodrive_roboracer.nonlinear_lap import optimize_nonlinear_lap
 from autodrive_roboracer.planning_progress import PlanningProgress
 from autodrive_roboracer.planning_diagnostics import announce, checking
 
@@ -34,9 +35,9 @@ def main():
     parser.add_argument('--controller-config', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--iterations', type=int, default=60)
-    parser.add_argument('--generator', choices=['original', 'straight_sprint', 'minimum_time'],
+    parser.add_argument('--generator', choices=['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'],
                         default='original')
-    parser.add_argument('--search-seconds', type=float, default=180.)
+    parser.add_argument('--search-seconds', type=float, default=600.)
     parser.add_argument('--progress-interval', type=float, default=10.)
     parser.add_argument('--target-lap', type=float, default=6.5,
                         help='Reporting target only; never changes physical constraints')
@@ -72,13 +73,15 @@ def main():
                          lateral_acceleration=p['lateral_acceleration'],
                          acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
                          steering_rate=p['steering_rate'], wheelbase=vehicle.wheelbase,
+                         steering_rate_fraction=p.get('planning_steering_rate_fraction', 1.),
                          maximum_turn_speed=p.get('maximum_turn_speed'),
                          strategy=args.generator)
     print(json.dumps(dict(stage='optimizing', generator=args.generator,
                           search_budget_seconds=args.search_seconds)), flush=True)
     with PlanningProgress(root, args.progress_interval, args.generator) as progress:
-        if args.generator == 'minimum_time':
-            line, alpha, report = optimize_minimum_time(
+        if args.generator in ('minimum_time', 'nonlinear_ocp'):
+            optimizer = optimize_nonlinear_lap if args.generator == 'nonlinear_ocp' else optimize_minimum_time
+            line, alpha, report = optimizer(
                 grid, corridor, vehicle, limits, alpha, p['steering_limit'], p['steering_rate'],
                 max_iterations=args.iterations, max_seconds=args.search_seconds,
                 target_lap_s=args.target_lap, progress=progress)

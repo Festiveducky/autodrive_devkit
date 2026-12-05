@@ -1,0 +1,10 @@
+free_thresh: 0.25
+image: track_1793464507603144782.pgm
+mode: trinary
+negate: 0
+occupied_thresh: 0.65
+origin:
+- -6.581832349619093
+- -7.926803144951123
+- 0.0
+resolution: 0.05000000074505806

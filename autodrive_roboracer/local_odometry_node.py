@@ -21,6 +21,7 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
 from autodrive_roboracer.ros_timing import wall_timer, sensor_stamp_fresh
+from autodrive_roboracer.longitudinal_velocity import LongitudinalVelocity
 
 from autodrive_roboracer.local_odometry import (
     EncoderScale, PointToLineMatcher, TimedBuffer, WheelTracker,
@@ -44,7 +45,7 @@ class LocalOdometryNode(Node):
             'meters_per_encoder_unit': 0.0, 'lidar_x': 0.2733, 'lidar_y': 0.0,
             'encoder_calibration_file': '',
             'refine_encoder_scale': True,
-            'allow_partial_geometry': False,
+            'allow_partial_geometry': False, 'use_imu_speed_observer': False,
             'lidar_yaw': 0.0, 'max_scan_interval': 0.25, 'max_speed': 8.0,
             'output_dir': str(Path.home() / 'roboracer_odometry'),
         }
@@ -71,10 +72,13 @@ class LocalOdometryNode(Node):
                 'fixed encoder mode requires a calibration file or explicit conversion')
         self.matcher = PointToLineMatcher()
         self.allow_partial = bool(self.get_parameter('allow_partial_geometry').value)
+        self.use_observer = bool(self.get_parameter('use_imu_speed_observer').value)
         self.pending_scans = deque(maxlen=3)
         self.output_dir = Path(str(self.get_parameter('output_dir').value)).expanduser()
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.log = (self.output_dir / f'odometry_{time.time_ns()}.jsonl').open('x')
+        self.motion_inputs = ((self.output_dir / f'motion_inputs_{time.time_ns()}.jsonl')
+                              .open('x', buffering=65536) if self.use_observer else None)
         self.epoch = 0
         self.last_reset_receipt = -math.inf
         self.reset_pending = False
@@ -86,6 +90,10 @@ class LocalOdometryNode(Node):
         self.lidar_pub = self.create_publisher(
             TwistWithCovarianceStamped, '/local_odometry/lidar_twist', 1)
         self.pose_pub = self.create_publisher(Odometry, '/local_odometry/lidar_odometry', 1)
+        self.motion_pub = self.create_publisher(
+            TwistWithCovarianceStamped, '/local_odometry/longitudinal_twist', 1)
+        self.predicted_pose_pub = self.create_publisher(
+            Odometry, '/local_odometry/predicted_odometry', 1)
         self.imu_pub = self.create_publisher(Imu, '/local_odometry/imu', 1)
         self.status_pub = self.create_publisher(String, '/local_odometry/status', 1)
         self.reset_client = self.create_client(SetPose, '/local_odometry/set_pose')
@@ -114,6 +122,8 @@ class LocalOdometryNode(Node):
         self.previous = None
         self.pending_scans.clear()
         self.velocity = np.zeros(3)
+        self.longitudinal = LongitudinalVelocity(maximum_speed=self.max_speed,
+            trace=self.record_motion_input if self.use_observer else None)
         self.lidar_pose = np.zeros(3)
         self.lidar_pose_covariance = np.eye(3) * 1e-6
         self.scan_poses = TimedBuffer()
@@ -203,6 +213,10 @@ class LocalOdometryNode(Node):
         if not self.gyro.add(stamp, yaw_rate):
             return
         self.last_imu_stamp = stamp
+        if (getattr(self, 'use_observer', False)
+                and msg.linear_acceleration_covariance[0] != -1):
+            self.longitudinal.imu(stamp, msg.linear_acceleration.x, yaw_rate)
+            self.publish_longitudinal(msg.header.stamp)
         validated = Imu()
         validated.header = msg.header
         validated.orientation_covariance[0] = -1.0
@@ -231,6 +245,9 @@ class LocalOdometryNode(Node):
         speed = raw_rate * self.scale.scale
         if abs(speed) > self.max_speed:
             return
+        if getattr(self, 'use_observer', False):
+            self.longitudinal.wheel(stamp, speed)
+            self.publish_longitudinal(msg.header.stamp)
         comparison = (None if self.quality.get('partial_geometry', False) else
                       aligned_motion_speeds(self.wheels, self.scan_poses, self.scale.scale, stamp))
         self.aligned_speeds = comparison
@@ -255,6 +272,13 @@ class LocalOdometryNode(Node):
         full[np.ix_([0, 1, 5], [0, 1, 5])] = covariance
         message.twist.covariance = full.ravel().tolist()
         publisher.publish(message)
+
+    def publish_longitudinal(self, stamp):
+        seconds = stamp.sec+stamp.nanosec/1e9
+        estimate = self.longitudinal.estimate(seconds)
+        if estimate is not None:
+            self.publish_twist(self.motion_pub, stamp, [estimate['speed'], 0., self.longitudinal.yaw],
+                               np.diag([estimate['variance'], 1e6, .1]))
 
     def scan(self, msg):
         """Match consecutive scans with a gyro/last-velocity initial guess."""
@@ -315,6 +339,20 @@ class LocalOdometryNode(Node):
         if not match.valid:
             self.last_rejection = dict(self.quality, stamp_s=stamp, dt_s=dt)
             self.predict_missing_motion(dt, prior)
+            if (getattr(self, 'use_observer', False)
+                    and self.longitudinal.estimate(stamp) is not None):
+                # Prediction is separate from measured LiDAR odometry. It seeds
+                # map ICP only, whose independent validation remains mandatory.
+                predicted = Odometry()
+                predicted.header.stamp, predicted.header.frame_id = msg.header.stamp, 'odom'
+                predicted.child_frame_id = 'roboracer_1'
+                predicted.pose.pose.position.x, predicted.pose.pose.position.y = self.lidar_pose[:2].tolist()
+                predicted.pose.pose.orientation.z = math.sin(self.lidar_pose[2]/2)
+                predicted.pose.pose.orientation.w = math.cos(self.lidar_pose[2]/2)
+                full = np.eye(6)*1e6
+                full[np.ix_([0, 1, 5], [0, 1, 5])] = self.lidar_pose_covariance
+                predicted.pose.covariance = full.ravel().tolist()
+                self.predicted_pose_pub.publish(predicted)
             self.rejected += 1
             return
         motion = body_motion(match.motion, self.mount)
@@ -351,6 +389,17 @@ class LocalOdometryNode(Node):
             velocity_stamp = rclpy.time.Time(nanoseconds=round((stamp-.05)*1e9)).to_msg()
         self.publish_twist(self.lidar_pub, velocity_stamp, measured_velocity,
                            covariance+np.diag([.15**2, .15**2, .1**2]))
+        if getattr(self, 'use_observer', False) and not match.partial_geometry:
+            # Compare both sensors over the identical physical 100 ms window.
+            # A poorly conditioned scan alone cannot anchor speed, but agreement
+            # with positive calibrated wheel motion can recover a stale filter.
+            comparison = (aligned_motion_speeds(self.wheels, self.scan_poses,
+                                               self.scale.scale, stamp)
+                          if averaged is not None else None)
+            self.longitudinal.scan(velocity_stamp.sec+velocity_stamp.nanosec/1e9,
+                                   measured_velocity[0], condition=match.condition,
+                                   wheel_speed=None if comparison is None else comparison[0])
+            self.publish_longitudinal(msg.header.stamp)
         pose = Odometry()
         pose.header.stamp, pose.header.frame_id = msg.header.stamp, 'odom'
         pose.child_frame_id = 'roboracer_1'
@@ -398,6 +447,10 @@ class LocalOdometryNode(Node):
                               or abs(rate-velocity[0]) <= .5+.35*abs(velocity[0]))
                 if (math.isfinite(distance) and abs(rate) <= self.max_speed and consistent):
                     motion[0] = distance
+        if getattr(self, 'use_observer', False):
+            inertial_distance = self.longitudinal.displacement(start, end)
+            if inertial_distance is not None:
+                motion[0] = inertial_distance
         return motion
 
     def predict_missing_motion(self, dt, motion=None):
@@ -407,9 +460,15 @@ class LocalOdometryNode(Node):
             self.lidar_pose, self.lidar_pose_covariance, motion,
             np.diag([0.25, 0.25, 0.04]) * dt)
 
+    def record_motion_input(self, row):
+        # Buffered causal inputs allow replay of a failed high-speed observer,
+        # without logging truth or flushing disk on every sensor callback.
+        self.motion_inputs.write(json.dumps(dict(row, epoch=self.epoch))+'\n')
+
     def report(self):
         """Report rejection reasons and missing/stale sensors without inventing zeros."""
         now = self.get_clock().now().nanoseconds / 1e9
+        inertial = (self.longitudinal.estimate(now) if getattr(self, 'use_observer', False) else None)
         state = {
             'stamp_s': now, 'epoch': self.epoch, 'reset_pending': self.reset_pending,
             'accepted_scans': self.accepted, 'rejected_scans': self.rejected,
@@ -432,6 +491,11 @@ class LocalOdometryNode(Node):
                 and sensor_stamp_fresh(now, self.last_lidar_stamp, self.max_interval)
                 and sensor_stamp_fresh(now, self.last_imu_stamp, self.max_interval)),
             'velocity_body_m_s_rad_s': self.velocity.tolist(),
+            'motion_prediction_valid': bool(inertial is not None and not self.reset_pending),
+            'longitudinal_observer': inertial,
+            'longitudinal_wheel_rejections': self.longitudinal.rejected_wheels,
+            'longitudinal_wheel_reanchors': self.longitudinal.wheel_reanchors,
+            'longitudinal_reason': self.longitudinal.reason,
         }
         text = json.dumps(state, allow_nan=False)
         self.status_pub.publish(String(data=text))
@@ -454,6 +518,8 @@ def main(args=None):
         if node is not None:
             node.report()
             node.log.close()
+            if node.motion_inputs is not None:
+                node.motion_inputs.close()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

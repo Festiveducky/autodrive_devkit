@@ -279,6 +279,26 @@ class StaticMapMatchingTests(unittest.TestCase):
             self.assertEqual(result.valid, index == 3, result.reason)
         np.testing.assert_allclose(result.motion, truth, atol=.02)
 
+    def test_requested_one_metre_gate_accepts_a_local_correction_immediately(self):
+        estimator = MapLocalizer(self.matcher, [0., 0., 0.], translation_innovation_gate=1.)
+        self.assertTrue(estimator.update(points_at(np.zeros(3)), np.zeros(3)).valid)
+        truth = np.array([.05, 0., 0.])
+        result = estimator.update(points_at(truth), truth+[.22, 0., 0.])
+        self.assertTrue(result.valid, result.reason)
+        self.assertEqual(estimator.confirmations, 0)
+        np.testing.assert_allclose(result.motion, truth, atol=.02)
+
+    def test_completion_mode_accepts_valid_yaw_correction_without_confirmation(self):
+        estimator = MapLocalizer(self.matcher, [0., 0., 0.], accept_valid_local_fits=True)
+        estimator.update(points_at(np.zeros(3)), np.zeros(3))
+        truth = np.array([.05, 0., 0.])
+        result = estimator.update(points_at(truth), truth+[.12, 0., .12])
+        self.assertTrue(result.valid, result.reason)
+        self.assertEqual(estimator.confirmations, 0)
+        np.testing.assert_allclose(result.motion, truth, atol=.02)
+        # An actually failed map fit is still not a pose measurement.
+        self.assertFalse(estimator.update(points_at(truth), [20., 20., 0.]).valid)
+
     def test_borderline_wall_diversity_cannot_clear_an_established_weak_axis(self):
         from autodrive_roboracer.local_odometry import compose, rotation
 

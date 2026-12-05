@@ -215,6 +215,7 @@ def freeze(library, track, source, map_file, route, controller, parameters,
                          acceleration=values['acceleration'],
                          deceleration=values['coast_deceleration'],
                          steering_rate=values['steering_rate'],
+                         steering_rate_fraction=values.get('planning_steering_rate_fraction', 1.),
                          maximum_turn_speed=values.get('maximum_turn_speed'),
                          wheelbase=values['lf']+values['lr'],
                          strategy=values.get('speed_profile_strategy', 'original'))

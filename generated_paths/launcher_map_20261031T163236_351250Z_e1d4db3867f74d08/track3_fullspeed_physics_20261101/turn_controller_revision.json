@@ -1,0 +1,18 @@
+{
+  "source_run": "launcher_run-generated_20261101T025348_378327Z",
+  "unchanged_artifacts": {
+    "path.npz": "a61be40148ccde9dad5eff23e01333b9075584d0ba44b185137b58f2b9e2ac73",
+    "speed_profile.npz": "e11096ee8c5623ecdeebb988bbc3addc25834426037cafd5d5552c429f38545c"
+  },
+  "inverse_response": {
+    "drive_gain": 274.0,
+    "offset": 0.006,
+    "speed_slope": 0.0388,
+    "acceleration_saturation": 3.5,
+    "deceleration_saturation": 7.2,
+    "delay_s": 0.08
+  },
+  "curve_lookahead_angle": 0.8,
+  "yaw_feedback_gain": 0.3,
+  "simulator_validated": false
+}

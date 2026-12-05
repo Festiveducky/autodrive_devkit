@@ -21,14 +21,15 @@ class SpeedLimits:
     wheelbase: float = .33
     strategy: str = 'original'
     maximum_turn_speed: float = None
+    steering_rate_fraction: float = 1.
 
     def __post_init__(self):
-        if self.strategy not in ('original', 'straight_sprint', 'minimum_time'):
+        if self.strategy not in ('original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'):
             raise ValueError('unknown velocity strategy')
         if any(not math.isfinite(v) or v <= 0 for key, v in vars(self).items()
                if v is not None and key != 'strategy'):
             raise ValueError('speed limits must be positive and finite')
-        if self.grip_fraction > 1 or self.maximum > 12:
+        if self.grip_fraction > 1 or self.maximum > 12 or self.steering_rate_fraction > 1:
             raise ValueError('unvalidated pace or grip fraction')
 
 
@@ -48,10 +49,11 @@ def speed_profile(s, curvature, length, limits):
         # endpoints of every periodic segment before the existing acceleration
         # and braking passes, which can only decrease those speeds further.
         delta = np.arctan(limits.wheelbase*np.asarray(curvature))
-        cap = limits.steering_rate*ds/np.maximum(abs(np.roll(delta, -1)-delta), 1e-12)
+        cap = limits.steering_rate*limits.steering_rate_fraction*ds/np.maximum(
+            abs(np.roll(delta, -1)-delta), 1e-12)
         v = np.minimum(v, np.minimum(cap, np.roll(cap, 1)))
     grip = limits.friction*9.81*limits.grip_fraction
-    if limits.strategy in ('straight_sprint', 'minimum_time'):
+    if limits.strategy in ('straight_sprint', 'minimum_time', 'nonlinear_ocp'):
         return sprint_envelope(v, ds, curvature, grip, limits)
     for _ in range(2*n):
         old = v.copy()
@@ -121,6 +123,12 @@ class RacingReference:
     def set_limits(self, limits):
         self.limits = limits
         self.velocity = speed_profile(self.s, self.curvature, self.length, limits)
+        ds = np.diff(np.r_[self.s, self.length])
+        self.acceleration = (np.roll(self.velocity, -1)**2-self.velocity**2)/(2*ds)
+
+    def acceleration_at(self, progress):
+        return float(np.interp(progress % self.length, np.r_[self.s, self.length],
+                               np.r_[self.acceleration, self.acceleration[0]]))
 
     def has_preview_obstacle(self, points, progress, stopping_distance, vehicle):
         return bool(len(self.preview_obstacle_points(points, progress, stopping_distance, vehicle)))
@@ -178,12 +186,12 @@ class RacingReference:
         best = None
         for i in np.ravel(indices):
             error = math.atan2(math.sin(yaw-self.heading[i]), math.cos(yaw-self.heading[i]))
-            if abs(error) > math.pi/2:
+            if abs(error) > math.pi/2 and not getattr(self, 'race_completion_mode', False):
                 continue
             phase = self.s[i]
             if previous is not None:
                 delta = (phase-previous+self.length/2) % self.length-self.length/2
-                if not -.35 <= delta <= forward_limit:
+                if not -.35 <= delta <= forward_limit and not getattr(self, 'race_completion_mode', False):
                     continue
                 phase = previous+delta
             score = np.linalg.norm(self.xy[i]-xy)**2 + .02*error**2

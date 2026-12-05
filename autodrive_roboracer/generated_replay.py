@@ -43,12 +43,18 @@ def load_generated(base, directory, track):
     limits = SpeedLimits(maximum=p['maximum_speed'], friction=p['friction'], grip_fraction=p['grip_fraction'],
                          lateral_acceleration=p['lateral_acceleration'], acceleration=p['acceleration'],
                          deceleration=p['coast_deceleration'], steering_rate=p['steering_rate'],
+                         steering_rate_fraction=p.get('planning_steering_rate_fraction', 1.),
                          maximum_turn_speed=p.get('maximum_turn_speed'), wheelbase=vehicle.wheelbase,
                          strategy=record['generator'])
     _, samples = timed_path(path, limits)
     with np.load(root/'speed_profile.npz', allow_pickle=False) as saved:
-        if (str(saved['map_sha256']) != grid.source_hash or not np.array_equal(saved['s'], samples[0])
-                or not np.array_equal(saved['velocity'], samples[4])):
+        # Offline planning may run on Windows while replay runs in Linux ROS.
+        # Permit only floating-point roundoff, never a changed speed envelope.
+        if (str(saved['map_sha256']) != grid.source_hash
+                or saved['s'].shape != samples[0].shape
+                or saved['velocity'].shape != samples[4].shape
+                or not np.allclose(saved['s'], samples[0], rtol=0., atol=1e-10)
+                or not np.allclose(saved['velocity'], samples[4], rtol=0., atol=1e-10)):
             raise ValueError('Generated speed profile no longer matches its map, path and controller.')
     tuning = validate_tuning(record['tuning'])
     if (vehicle.safety_margin != tuning['safety_margin']

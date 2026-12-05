@@ -132,7 +132,9 @@ def save_map(base, source):
     try:
         shutil.copy2(image, staging/image.name)
         metadata['image'] = image.name
-        (staging/'map.yaml').write_text(yaml.safe_dump(metadata))
+        # TrackMap fingerprints these exact bytes. Host newline conversion must
+        # not give an identical map a different identity on Windows.
+        (staging/'map.yaml').write_bytes(yaml.safe_dump(metadata).encode('utf-8'))
         record = dict(item, map_id=map_id, map_file='map.yaml')
         try:
             record['meters_per_encoder_unit'] = recorded_map_conversion(base, item)

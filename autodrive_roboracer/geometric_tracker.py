@@ -7,6 +7,11 @@ from collections import deque
 import numpy as np
 
 
+def rolling_recovery_reference(profile_speed, previous_command, measured_speed):
+    """Keep a coast interruption from pinning a rolling recovery target at zero."""
+    return min(float(profile_speed), max(float(previous_command), float(measured_speed)))
+
+
 class GeometricTracker:
     """Rear-axle pure pursuit with speed-dependent lookahead and input rate limits.
 
@@ -18,7 +23,8 @@ class GeometricTracker:
 
     def __init__(self, route, config, base_lookahead=.6, speed_lookahead=.35,
                  curvature_feedforward=False, feedforward_preview=0., yaw_feedback_gain=0.,
-                 feedforward_multiplier=1., trust_speed_profile=False):
+                 feedforward_multiplier=1., trust_speed_profile=False, curve_lookahead_angle=0.,
+                 exit_lookahead_gain=0.):
         if base_lookahead <= 0 or speed_lookahead <= 0:
             raise ValueError('lookahead settings must be positive')
         self.route, self.config = route, config
@@ -32,6 +38,12 @@ class GeometricTracker:
             raise ValueError('yaw feedback gain must be within zero and one')
         self.yaw_feedback_gain = yaw_feedback_gain
         self.trust_speed_profile = trust_speed_profile
+        if not math.isfinite(curve_lookahead_angle) or not 0 <= curve_lookahead_angle <= 1.5:
+            raise ValueError('invalid curve lookahead angle')
+        self.curve_lookahead_angle = curve_lookahead_angle
+        if not math.isfinite(exit_lookahead_gain) or not 0 <= exit_lookahead_gain <= 1:
+            raise ValueError('exit lookahead gain must be within zero and one')
+        self.exit_lookahead_gain = exit_lookahead_gain
         self.speed_samples = deque(maxlen=3)
         self.ready, self.busy, self.error = True, False, None
         self.result, self.progress, self.generation = None, None, None
@@ -62,6 +74,26 @@ class GeometricTracker:
         self.progress, _, _ = self.route.project(rear, x[2], self.progress)
         progress, yaw = self.progress, x[2]
         lookahead = self.base_lookahead+self.speed_lookahead*steering_speed
+        nominal_lookahead = lookahead
+        exit_fraction = 0.
+        if self.exit_lookahead_gain:
+            # Extend error-feedback preview only as a bend unwinds toward a
+            # faster exit. Inspect the entire extended window so another bend
+            # or an S transition cannot be mistaken for an open straight.
+            phase = progress+np.linspace(0., lookahead*(1+self.exit_lookahead_gain), 13)
+            _, _, bends, speeds = self.route.at(phase)
+            bend = abs(float(bends[0]))
+            signed = np.asarray(bends)*np.sign(bends[0])
+            if (bend > .15 and min(signed) >= -.05
+                    and max(abs(bends)) <= 1.15*bend
+                    and speeds[-1] > speeds[0]+.2):
+                exit_fraction = float(np.clip(1-abs(bends[-1])/bend, 0., 1.))
+                lookahead *= 1+self.exit_lookahead_gain*exit_fraction
+        if self.curve_lookahead_angle:
+            _, _, current_k, _ = self.route.at(progress)
+            _, _, future_k, _ = self.route.at(progress+steering_speed*self.feedforward_preview)
+            bend = max(abs(current_k), abs(future_k))
+            lookahead = min(lookahead, max(.45, self.curve_lookahead_angle/max(bend, 1e-6)))
         target, _, _, _ = self.route.at(progress+lookahead)
         difference = target-rear
         lateral = -math.sin(yaw)*difference[0]+math.cos(yaw)*difference[1]
@@ -118,7 +150,8 @@ class GeometricTracker:
                            feedback_curvature_1_m=feedback_curvature,
                            steering_angle_limit_active=abs(angle_delta-requested_delta) > 1e-8,
                            steering_rate_limit_active=abs(delta-angle_delta) > 1e-8,
-                           lookahead_m=lookahead, target_xy=target.tolist())
+                           lookahead_m=lookahead, nominal_lookahead_m=nominal_lookahead,
+                           exit_lookahead_fraction=exit_fraction, target_xy=target.tolist())
 
     def poll(self):
         result, self.result = self.result, None

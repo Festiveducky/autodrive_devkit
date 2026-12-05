@@ -1,0 +1,47 @@
+{
+  "source_asset_sha256": "5edbd1bacc15647746e6e89d9bcf1bb9e202d62d47e76ae352497be1404b3f8d",
+  "settings_sha256": "7a4e5023cb4835e906d3442f2fb854c61cfe39a5a081c6e5ccc686a0d2dee711",
+  "serialized_wheel_radius_m": 0.05900000035762787,
+  "serialized_sprung_mass_kg": 3.4700000286102295,
+  "fixed_timestep_s": 0.0010000000474974513,
+  "wheel_friction_curves": {
+    "name": "Rear Right Wheel Collider",
+    "path_id": 1904,
+    "radius_m": 0.05900000035762787,
+    "enabled": true,
+    "sideways_friction": {
+      "m_ExtremumSlip": 0.009999999776482582,
+      "m_ExtremumValue": 1.0,
+      "m_AsymptoteSlip": 0.10000000149011612,
+      "m_AsymptoteValue": 0.5,
+      "m_Stiffness": 1.0
+    },
+    "forward_friction": {
+      "m_ExtremumSlip": 0.15000000596046448,
+      "m_ExtremumValue": 0.8999999761581421,
+      "m_AsymptoteSlip": 0.25,
+      "m_AsymptoteValue": 0.5799999833106995,
+      "m_Stiffness": 0.800000011920929
+    }
+  },
+  "applied": {
+    "mass_kg": 3.47,
+    "encoder_radius_m": 0.059
+  },
+  "model": "kinematic spatial model with friction-circle approximation; not Unity tire simulation",
+  "assumptions": {
+    "lateral_acceleration": 6.0,
+    "steering_rate": 1.5,
+    "acceleration": 3.5,
+    "coast_deceleration": 6.0,
+    "friction": 0.75
+  },
+  "limitations": [
+    "Tire curves are provenance, not directly converted to planner friction.",
+    "Mass does not change this kinematic path optimization.",
+    "High-speed braking, motor torque mapping and combined slip remain unvalidated.",
+    "The YouTube racing line was not visually reviewed.",
+    "6 m/s2 is a practical turn budget inferred from successful motion, not an exact tire coefficient."
+  ],
+  "turn_revision": "Corner budget is empirical, not a recovered tire coefficient. Aggressive steering boost removed."
+}

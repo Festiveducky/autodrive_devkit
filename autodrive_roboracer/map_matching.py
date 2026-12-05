@@ -229,7 +229,8 @@ class StaticMapMatcher:
 class MapLocalizer:
     """Odometry-predicted, map-corrected poses with bounded accepted innovations."""
 
-    def __init__(self, matcher, initial_sensor_pose, allow_partial=False):
+    def __init__(self, matcher, initial_sensor_pose, allow_partial=False,
+                 translation_innovation_gate=.15, accept_valid_local_fits=False):
         self.matcher = matcher
         self.initial = np.asarray(initial_sensor_pose, dtype=float)
         self.previous_map = self.previous_odom = None
@@ -237,6 +238,10 @@ class MapLocalizer:
         self.confirmations = 0
         self.innovation = None
         self.allow_partial = allow_partial
+        if not math.isfinite(translation_innovation_gate) or translation_innovation_gate <= 0:
+            raise ValueError('translation innovation gate must be positive and finite')
+        self.translation_innovation_gate = translation_innovation_gate
+        self.accept_valid_local_fits = accept_valid_local_fits
         self.partial_distance = 0.
         self.weak_direction = None
         self.recovery_attempted = self.recovery_selected = False
@@ -286,7 +291,9 @@ class MapLocalizer:
             innovation = result.motion-predicted
             innovation[2] = np.arctan2(np.sin(innovation[2]), np.cos(innovation[2]))
             self.innovation = innovation.tolist()
-            if np.linalg.norm(innovation[:2]) > .15 or abs(innovation[2]) > .08:
+            if (not self.accept_valid_local_fits
+                    and (np.linalg.norm(innovation[:2]) > self.translation_innovation_gate
+                         or abs(innovation[2]) > .08)):
                 # A larger correction needs independent, mutually consistent fits;
                 # one anomalous packet cannot move the control frame. The original
                 # bounded local search remains mandatory; no global pose guessing.

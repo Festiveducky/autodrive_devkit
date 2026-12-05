@@ -32,6 +32,7 @@ nmpc_tracker:
     solve_deadline: 0.08
     speed_time_constant: 0.4
     state_source: map_pose
+    use_imu_speed_observer: true
     steering_change_weight: 100.0
     steering_feedback_gain: 0.97
     steering_gain: 0.5074420667772668
@@ -43,7 +44,9 @@ nmpc_tracker:
     use_sim_time: true
     geometric_yaw_feedback_gain: 0.0
     geometric_speed_lookahead: 0.25
+    geometric_exit_lookahead_gain: 0.5
     speed_reference_preview: 0.12
     geometric_feedforward_multiplier: 1.0
     continuous_speed_control: true
     speed_throttle_fall_rate: 0.12
+    speed_braking_integral_recovery: true

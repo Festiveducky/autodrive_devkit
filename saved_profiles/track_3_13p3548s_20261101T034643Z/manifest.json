@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "preset": "track_3_13p3548s_20261101T034643Z",
+  "track_id": "track_3",
+  "frozen": true,
+  "map_file": "map/map.yaml",
+  "path_file": "route/path.npz",
+  "speed_profile": "route/speed_profile.npz",
+  "initial_pose": [
+    1.4100590506965958e-08,
+    4.3649394748546136e-05,
+    4.5985736107923e-07
+  ],
+  "pace_m_s": 12.0,
+  "meters_per_encoder_unit": 0.059,
+  "encoder_calibration_file": "encoder_calibration.json",
+  "best_unity_lap_s": 13.3548,
+  "collisions": 0,
+  "source_recording": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_run-generated_20261101T033627_904499Z",
+  "notes": [],
+  "code_origin": "Python runtime frozen when this archive was created",
+  "python": "3.10.12",
+  "ros_distro": "humble",
+  "versions": {
+    "numpy": "1.22.2",
+    "scipy": "1.8.0",
+    "osqp": "1.1.3",
+    "casadi": "3.8.1",
+    "rclpy": "3.3.22",
+    "PyYAML": "5.4.1",
+    "python-socketio": "4.2.0",
+    "gevent": "21.12.0"
+  }
+}

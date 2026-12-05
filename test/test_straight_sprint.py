@@ -14,6 +14,19 @@ from autodrive_roboracer.straight_sprint import straight_metrics
 
 
 class SprintTests(unittest.TestCase):
+    def test_route_reserves_steering_slew_without_reducing_straight_cap(self):
+        s=np.arange(800)*.05
+        limits=SpeedLimits(maximum=12.,friction=3.,grip_fraction=.95,
+            lateral_acceleration=20.,acceleration=3.5,deceleration=4.5,
+            steering_rate=1.,steering_rate_fraction=.7,strategy='minimum_time')
+        k=.5*np.sin(2*np.pi*s/2.)
+        v=speed_profile(s,k,40.,limits)
+        delta=np.arctan(limits.wheelbase*k)
+        rate=np.maximum(v,np.roll(v,-1))*abs(np.roll(delta,-1)-delta)/.05
+        self.assertLessEqual(max(rate),.7000001)
+        self.assertEqual(limits.steering_rate,1.)
+        np.testing.assert_array_equal(speed_profile(s,k*0,40.,limits),np.full(len(s),12.))
+
     def test_longest_straight_joins_across_seam(self):
         s = np.arange(10.)
         k = np.array([0., 0., 1., 1., 0., 0., 1., 1., 0., 0.])

@@ -33,6 +33,16 @@ def main():
                   source_sha256=hashlib.sha256(asset.read_bytes()).hexdigest(),
                   read_only=True, wheels=wheels,
                   caveat='serialized configuration; runtime overrides and live slip not observed')
+    report['rigidbodies'] = [o.read_typetree() for o in env.objects
+                            if o.type.name == 'Rigidbody']
+    report['wheel_components'] = [o.read_typetree() for o in env.objects
+                                 if o.type.name == 'WheelCollider']
+    settings = asset.parent/'globalgamemanagers'
+    if settings.is_file():
+        settings_env = UnityPy.load(str(settings))
+        report['settings_sha256'] = hashlib.sha256(settings.read_bytes()).hexdigest()
+        report['physics_and_time'] = {o.type.name: o.read_typetree()
+            for o in settings_env.objects if o.type.name in ('PhysicsManager', 'TimeManager')}
     Path(args.output).write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(report, indent=2))
 

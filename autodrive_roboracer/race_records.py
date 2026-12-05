@@ -25,8 +25,10 @@ class CleanLapBest:
         healthy = (control.get('enabled', False) and control.get('input_ready', False)
                    and not control.get('fault') and not control.get('localization_recovery', True)
                    and not control.get('startup_path_acquisition', False)
-                   and control.get('tracking_error_m', math.inf) < .15)
+                   and (control.get('race_completion_mode', False)
+                        or control.get('tracking_error_m', math.inf) < .15))
         pace = control.get('pace_m_s')
+        next_lap_healthy = healthy
         if self.pace is not None and pace != self.pace:
             healthy = False
         self.clean &= healthy
@@ -55,10 +57,12 @@ class CleanLapBest:
                  and elapsed is not None and duration is not None
                  and math.isfinite(duration) and duration > 0
                  and abs(duration-elapsed) <= max(.15, .02*duration))
-        self.crossing_stamp, self.clean, self.pace = current['stamp_s'], healthy, pace
+        self.crossing_stamp, self.clean, self.pace = current['stamp_s'], next_lap_healthy, pace
         if valid and (self.best is None or duration < self.best['lap_s']):
             self.best = dict(lap_s=duration, lap_count=current['lap_count'],
                              stamp_s=current['stamp_s'], pace_m_s=pace,
                              collision_count=current['collision_count'])
+            if control.get('race_completion_mode', False):
+                self.best['selection_policy'] = 'completed collision-free lap; tracking error is diagnostic'
             return dict(self.best)
         return None

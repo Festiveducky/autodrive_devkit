@@ -29,6 +29,36 @@ def test_first_crossing_is_skipped_then_elapsed_time_matches_new_lap():
     assert best.observe(packet(40, 4, 9), HEALTHY)['lap_s'] == 9.
 
 
+def test_completion_mode_saves_completed_lap_despite_tracking_margin_excursion():
+    control = dict(HEALTHY,race_completion_mode=True,tracking_error_m=.2)
+    best=CleanLapBest()
+    best.observe(packet(5,0),control)
+    best.observe(packet(10,1),control)
+    best.observe(packet(15,1),control)
+    result=best.observe(packet(20,2),control)
+    assert result['lap_s']==10.
+    assert 'tracking error is diagnostic' in result['selection_policy']
+
+
+def test_prestart_pace_change_does_not_disqualify_first_complete_rolling_lap():
+    best=CleanLapBest()
+    best.observe(packet(1,0),dict(HEALTHY,enabled=False,pace_m_s=.5))
+    racing=dict(HEALTHY,pace_m_s=12.)
+    best.observe(packet(3,0),racing)
+    assert best.observe(packet(10,1),racing) is None
+    assert best.observe(packet(20,2),racing)['lap_s']==10.
+
+
+@pytest.mark.parametrize('bad', [dict(fault='invalid inputs'),dict(input_ready=False)])
+def test_completion_mode_does_not_save_faulted_or_unusable_input_laps(bad):
+    control=dict(HEALTHY,race_completion_mode=True,tracking_error_m=.2)
+    best=CleanLapBest()
+    best.observe(packet(5,0),control)
+    best.observe(packet(10,1),control)
+    best.observe(packet(15,1),dict(control,**bad))
+    assert best.observe(packet(20,2),control) is None
+
+
 @pytest.mark.parametrize('bad', [
     dict(fault='collision'), dict(input_ready=False), dict(localization_recovery=True),
     dict(startup_path_acquisition=True), dict(tracking_error_m=.3), dict(pace_m_s=7.),

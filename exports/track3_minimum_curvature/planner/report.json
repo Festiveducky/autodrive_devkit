@@ -1,0 +1,478 @@
+{
+  "planner": "minimum_curvature_sqp",
+  "optimized": true,
+  "fallback_used": false,
+  "feasibility_restored": true,
+  "reference_objective": 9.448874160013876,
+  "optimized_objective": 6.382216909666179,
+  "improvement_fraction": 0.32455266081596257,
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.1950791600588374,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 0.8184250226354706,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 6526,
+    "critical_footprints": [
+      {
+        "parameter": 31.653053157760567,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 30.51937359611252,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 13.496185257714853,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 12.497467548643954,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 31.473104020991038,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 46.29191543396195,
+        "body_offset": [
+          0.22666666666666668,
+          0.14
+        ]
+      },
+      {
+        "parameter": 46.12096375403089,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 45.89602733306898,
+        "body_offset": [
+          0.17714285714285716,
+          0.14
+        ]
+      }
+    ]
+  },
+  "reference_validation": {
+    "valid": false,
+    "minimum_footprint_clearance_m": 0.5141441983977048,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 1.9396472217044065,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": false,
+    "seam_error": 0.0,
+    "dense_samples": 2947,
+    "critical_footprints": [
+      {
+        "parameter": 30.484434031789636,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 30.64382976528919,
+        "body_offset": [
+          0.25142857142857145,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 30.98254569897574,
+        "body_offset": [
+          -0.12,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 30.803225498788745,
+        "body_offset": [
+          0.0780952380952381,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 29.229192630480654,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 29.388588363980205,
+        "body_offset": [
+          0.25142857142857145,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 27.89425336242189,
+        "body_offset": [
+          0.02857142857142858,
+          0.14
+        ]
+      },
+      {
+        "parameter": 29.72730429766676,
+        "body_offset": [
+          -0.09523809523809523,
+          -0.14
+        ]
+      }
+    ]
+  },
+  "iterations": [
+    {
+      "iteration": 0,
+      "status": "accepted",
+      "phase": "curvature_restoration",
+      "objective": 8.417869343700321,
+      "step_scale": 1.0,
+      "max_step_m": 0.08000154151097014,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 1.496825672555452,
+      "minimum_clearance_m": 0.44385986555942347
+    },
+    {
+      "iteration": 1,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 7.8069286142215,
+      "step_scale": 1.0,
+      "max_step_m": 0.08000084707982107,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 1.285608344541686,
+      "minimum_clearance_m": 0.36554111728010474
+    },
+    {
+      "iteration": 2,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 7.353826911199698,
+      "step_scale": 1.0,
+      "max_step_m": 0.08000113943123412,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 1.1679585936971837,
+      "minimum_clearance_m": 0.2861931546287586
+    },
+    {
+      "iteration": 3,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.995594771910579,
+      "step_scale": 1.0,
+      "max_step_m": 0.08000107619781593,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 1.0708745380493851,
+      "minimum_clearance_m": 0.2063663843112613
+    },
+    {
+      "iteration": 4,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.852443473877506,
+      "step_scale": 0.5,
+      "max_step_m": 0.040000093596051334,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 1.0330086189462122,
+      "minimum_clearance_m": 0.2007003365741885
+    },
+    {
+      "iteration": 5,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.730881284283078,
+      "step_scale": 0.5,
+      "max_step_m": 0.04000028633870973,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.998315267809132,
+      "minimum_clearance_m": 0.19749099012064802
+    },
+    {
+      "iteration": 6,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.63040531079422,
+      "step_scale": 0.5,
+      "max_step_m": 0.040001046124086254,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.9662477962446641,
+      "minimum_clearance_m": 0.19643110974248723
+    },
+    {
+      "iteration": 7,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.543902918811903,
+      "step_scale": 0.5,
+      "max_step_m": 0.04000185010400294,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.9364792534202139,
+      "minimum_clearance_m": 0.19556675905425602
+    },
+    {
+      "iteration": 8,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.469131251006563,
+      "step_scale": 0.5,
+      "max_step_m": 0.04000310265298198,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.9002070426897915,
+      "minimum_clearance_m": 0.1953440572281654
+    },
+    {
+      "iteration": 9,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.417922599054526,
+      "step_scale": 0.5,
+      "max_step_m": 0.04000015037212754,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8738962987824805,
+      "minimum_clearance_m": 0.19525670741768197
+    },
+    {
+      "iteration": 10,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.3940649656053505,
+      "step_scale": 0.5,
+      "max_step_m": 0.040000053445571754,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8490562097660785,
+      "minimum_clearance_m": 0.19516228846094885
+    },
+    {
+      "iteration": 11,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.384919234093647,
+      "step_scale": 0.5,
+      "max_step_m": 0.040000015601199625,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8230191558313831,
+      "minimum_clearance_m": 0.19516447316474167
+    },
+    {
+      "iteration": 12,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.384794528401458,
+      "step_scale": 0.03125,
+      "max_step_m": 0.0025000062644667765,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8209282280074943,
+      "minimum_clearance_m": 0.1950358534783
+    },
+    {
+      "iteration": 13,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.384757143458046,
+      "step_scale": 0.015625,
+      "max_step_m": 0.0012500017906266392,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8222306066938538,
+      "minimum_clearance_m": 0.19512018565885797
+    },
+    {
+      "iteration": 14,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.3845555294825775,
+      "step_scale": 0.125,
+      "max_step_m": 0.010000028646438501,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8217725061533738,
+      "minimum_clearance_m": 0.19514356549944378
+    },
+    {
+      "iteration": 15,
+      "status": "retry after rejected steps",
+      "retry": 1,
+      "maximum_retries": 3,
+      "trust_region_m": 0.04
+    },
+    {
+      "iteration": 16,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.38404393693363,
+      "step_scale": 0.125,
+      "max_step_m": 0.005000036821144472,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.8179253379410458,
+      "minimum_clearance_m": 0.19511196628729421
+    },
+    {
+      "iteration": 17,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.384005443309108,
+      "step_scale": 0.015625,
+      "max_step_m": 0.0006250015837792872,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.820194311786048,
+      "minimum_clearance_m": 0.1950751737359273
+    },
+    {
+      "iteration": 18,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.383817867821961,
+      "step_scale": 0.125,
+      "max_step_m": 0.005000015172508323,
+      "qp_status": "solved inaccurate",
+      "peak_curvature_per_m": 0.822420581385632,
+      "minimum_clearance_m": 0.19505154831985805
+    },
+    {
+      "iteration": 19,
+      "status": "retry after rejected steps",
+      "retry": 1,
+      "maximum_retries": 3,
+      "trust_region_m": 0.02
+    },
+    {
+      "iteration": 20,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.383004087232688,
+      "step_scale": 0.25,
+      "max_step_m": 0.005000036738065596,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8184726319338037,
+      "minimum_clearance_m": 0.1950352890145831
+    },
+    {
+      "iteration": 21,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.382910640182427,
+      "step_scale": 0.0625,
+      "max_step_m": 0.0012500104110419045,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.816101769023479,
+      "minimum_clearance_m": 0.1950401608383287
+    },
+    {
+      "iteration": 22,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.382749561601041,
+      "step_scale": 0.125,
+      "max_step_m": 0.002500027880003216,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8169147908003496,
+      "minimum_clearance_m": 0.19506760690324254
+    },
+    {
+      "iteration": 23,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.382687858475621,
+      "step_scale": 0.125,
+      "max_step_m": 0.002500032987300237,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8164020809867019,
+      "minimum_clearance_m": 0.19505836417369682
+    },
+    {
+      "iteration": 24,
+      "status": "retry after rejected steps",
+      "retry": 1,
+      "maximum_retries": 3,
+      "trust_region_m": 0.01
+    },
+    {
+      "iteration": 25,
+      "status": "retry after rejected steps",
+      "retry": 2,
+      "maximum_retries": 3,
+      "trust_region_m": 0.005
+    },
+    {
+      "iteration": 26,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.382261151850179,
+      "step_scale": 0.125,
+      "max_step_m": 0.0006250134039162382,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8184719315496486,
+      "minimum_clearance_m": 0.19507997338553024
+    },
+    {
+      "iteration": 27,
+      "status": "accepted",
+      "phase": "descent",
+      "objective": 6.382216909666179,
+      "step_scale": 0.015625,
+      "max_step_m": 7.813011975026335e-05,
+      "qp_status": "solved",
+      "peak_curvature_per_m": 0.8184250226354706,
+      "minimum_clearance_m": 0.1950791600588374
+    }
+  ],
+  "termination": "no validated descent step after 0 QP retries",
+  "planning_seconds": 145.20099240000127,
+  "search_budget_seconds": 180.0,
+  "seed_selection": "curvature",
+  "seed_time_candidates": [],
+  "seed_estimated_lap_s": null,
+  "limitation": "Local curvature exploration with optional model-time seed selection; no global optimum or simulator lap-time guarantee.",
+  "schema_version": 1,
+  "frame": "map",
+  "map_sha256": "e1d4db3867f74d0824b2a2f2e6f3346df3b2cfbe072dee5349f26f06ff78346a",
+  "source_map": "C:\\Users\\alexr\\Documents\\RoboRacerApp\\AutoDRIVE-RoboRacer-Sim-Racing\\autodrive_devkit\\saved_maps\\launcher_map_20261031T163236_351250Z_e1d4db3867f74d08\\map.yaml",
+  "configuration": {
+    "sample_spacing": 0.15,
+    "smoothing": 0.035,
+    "body_front": 0.4,
+    "body_rear": 0.12,
+    "body_half_width": 0.14,
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "wheelbase": 0.33,
+    "max_steering_angle": 0.52,
+    "validation_spacing": 0.02,
+    "footprint_spacing": 0.025,
+    "max_iterations": 60,
+    "trust_region": 0.08
+  },
+  "topology": {
+    "free_component_fraction": 0.9957455738705738,
+    "infield_area_m2": 16.46000049054623,
+    "component_selection": "start_pose",
+    "discarded_free_area_m2": 0.5575000166147949,
+    "direction": "clockwise"
+  },
+  "path_length_m": 65.43235390431745,
+  "minimum_corridor_width_m": 1.4833333554367223,
+  "simulator_tracking_validated": false,
+  "speed_profile_available": false
+}

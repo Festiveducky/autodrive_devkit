@@ -1,0 +1,103 @@
+{
+  "points": 654,
+  "length_m": 65.39604538693011,
+  "spacing_min_m": 0.09996326757364443,
+  "spacing_max_m": 0.09999541411984914,
+  "first_point_world_m": [
+    1.190482,
+    3.19826
+  ],
+  "initial_heading_degrees": -83.67995419508298,
+  "curvature_improvement_fraction": 0.32385242919463286,
+  "retained_optimized_offset_fraction": 0.995,
+  "termination": "no validated descent step after 0 QP retries",
+  "map_to_world_rotation_rad": -1.5707958283302297,
+  "map_to_world_translation_m": [
+    0.8020986378868731,
+    3.1583002077429887
+  ],
+  "anchor_map_pose": [
+    2.077436675148112e-07,
+    1.3621130234498185e-06,
+    -4.984646668759753e-07
+  ],
+  "anchor_world_pose": [
+    0.8021,
+    3.1583,
+    -1.5707963267948966
+  ],
+  "anchor_elapsed_s": 15.607327786000496,
+  "source_map": "C:\\Users\\alexr\\Documents\\RoboRacerApp\\AutoDRIVE-RoboRacer-Sim-Racing\\autodrive_devkit\\saved_maps\\launcher_map_20261031T163236_351250Z_e1d4db3867f74d08\\map.yaml",
+  "source_recording": "C:\\Users\\alexr\\Documents\\RoboRacerApp\\AutoDRIVE-RoboRacer-Sim-Racing\\autodrive_devkit\\diagnostics\\launcher_map_20261031T163236_351250Z\\evaluation.jsonl",
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.19686638395262385,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 0.8033131416796698,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 3271,
+    "critical_footprints": [
+      {
+        "parameter": 31.107356962996672,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 12.914751027053889,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 32.14693444505055,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 0.7996749861952872,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 32.346853191599365,
+        "body_offset": [
+          0.4,
+          -0.14
+        ]
+      },
+      {
+        "parameter": 50.69939412478121,
+        "body_offset": [
+          0.37523809523809526,
+          0.14
+        ]
+      },
+      {
+        "parameter": 11.855181670345132,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 50.41950787961286,
+        "body_offset": [
+          0.20190476190476192,
+          0.14
+        ]
+      }
+    ]
+  },
+  "alignment_limitation": "Rigid spawn alignment of a recorded SLAM map; residual mapping drift is not corrected.",
+  "simulator_tracking_validated": false
+}

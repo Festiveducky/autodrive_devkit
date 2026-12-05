@@ -47,16 +47,16 @@ class RaceSession(Node):
                         generated_directory='',
                         racing_config=str(share/'config/racing_combined.yaml'),
                         meters_per_encoder_unit=0.,
-                        mapping_speed=1.5, initial_pace=2., maximum_pace=12.,
-                        pace_mode='full', race_laps=3, mapping_timeout=300., planning_timeout=240.,
-                        planning_search_seconds=180., planning_progress_interval=10.,
+                        mapping_speed=1.5, mapping_mode='wall_follow', initial_pace=2., maximum_pace=12.,
+                        pace_mode='full', race_laps=3, mapping_timeout=300., planning_timeout=900.,
+                        planning_search_seconds=600., planning_progress_interval=10.,
                         track_id='new_track', auto_save_best=True, path_generator='original',
                         preset_library='/home/autodrive_devkit/src/autodrive_devkit/saved_profiles')
         defaults.update({'planning_'+key: value for key, value in TUNING_DEFAULTS.items()})
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.options = {key: self.get_parameter(key).value for key in defaults}
-        if self.options['path_generator'] not in ('original', 'straight_sprint', 'minimum_time'):
+        if self.options['path_generator'] not in ('original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'):
             raise ValueError('unknown path generator')
         self.root = Path(self.options['output_dir']).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=False)
@@ -74,6 +74,7 @@ class RaceSession(Node):
         self.options['racing_config'] = str(effective)
         vehicle = session_vehicle(self.options)
         controller_values = next(iter(racing.values()))['ros__parameters']
+        self.imu_speed_observer = bool(controller_values.get('use_imu_speed_observer', False))
         slack = float(controller_values.get('clearance_slack_max', 0.))
         if not 0 <= slack <= vehicle.localization_margin:
             raise ValueError('clearance slack exceeds the localization allowance')
@@ -343,6 +344,7 @@ class RaceSession(Node):
                    self.share/'config/mapping_controller.yaml',
                    dict(common, enabled=False, require_slam=True,
                         target_speed=self.options['mapping_speed'],
+                        mapping_mode=self.options.get('mapping_mode', 'wall_follow'),
                         handoff_body_margin=self.handoff_body_margin,
                         output_dir=str(self.root/'mapping')))
         self.record('waiting_for_connection')
@@ -413,7 +415,7 @@ class RaceSession(Node):
                    self.options['racing_config'], '--output', str(self.root/'racing_line'),
                    '--iterations', '30', '--steering-rate-fraction', '1.0',
                    '--generator', self.options['path_generator'], '--search-seconds',
-                   str(max(.1, min(self.options.get('planning_search_seconds', 180.),
+                   str(max(.1, min(self.options.get('planning_search_seconds', 600.),
                                    .75*self.options['planning_timeout']))),
                    '--progress-interval', str(self.options.get('planning_progress_interval', 10.))]
         with (self.root/'planning.log').open('x') as log:
@@ -457,11 +459,23 @@ class RaceSession(Node):
                    parameters=dict(common, output_dir=str(self.root/'odometry'),
                                    refine_encoder_scale=False,
                                    allow_partial_geometry=True,
+                                   use_imu_speed_observer=getattr(self, 'imu_speed_observer', False),
+                                   max_speed=12.,  # Observe overspeed above a low verification pace.
                                    meters_per_encoder_unit=conversion,
                                    encoder_calibration_file=(
                                        '' if conversion else self.options['calibration_file'])))
+        ekf_config = self.share/'config/local_odometry_ekf.yaml'
+        ekf_parameters = dict(common)
+        self.ekf_racing_motion = bool(getattr(self, 'imu_speed_observer', False)
+                                      and self.options.get('generated_directory'))
+        if self.ekf_racing_motion:
+            from autodrive_roboracer.localization_motion import racing_ekf_parameters
+            ekf_parameters = racing_ekf_parameters(
+                yaml.safe_load(ekf_config.read_text())['local_odometry_ekf']['ros__parameters'])
+            ekf_parameters.update(common)
+            ekf_config = None
         self.start('ekf', 'robot_localization', 'ekf_node', 'local_odometry_ekf',
-                   self.share/'config/local_odometry_ekf.yaml', common,
+                   ekf_config, ekf_parameters,
                    [('odometry/filtered', '/local_odometry/filtered'),
                     ('set_pose', '/local_odometry/set_pose')])
 
@@ -469,6 +483,8 @@ class RaceSession(Node):
         common = {'use_sim_time': True}
         self.start('localizer', 'autodrive_roboracer', 'map_localization_node', 'map_localization',
                    parameters=dict(common, map_file=prefix+'.yaml', initial_pose=initial,
+                                   use_ekf_motion_prior=getattr(self, 'ekf_racing_motion', False),
+                                   race_completion_mode=getattr(self, 'ekf_racing_motion', False),
                                    output_dir=str(self.root/'localization')))
         self.start('monitor', 'autodrive_roboracer', 'mapping_session_node', 'mapping_session',
                    parameters=dict(common, output_dir=str(self.root/'localization'),
@@ -480,6 +496,8 @@ class RaceSession(Node):
         self.start('driver', 'autodrive_roboracer', 'nmpc_tracker_node', 'race_driver',
                    self.options['racing_config'], dict(
                        common, pace=min(.5, pace.pace), enabled=False, map_file=prefix+'.yaml',
+                       use_ekf_motion=getattr(self, 'ekf_racing_motion', False),
+                       race_completion_mode=getattr(self, 'ekf_racing_motion', False),
                        path_file=str(self.root/'racing_line/path.npz'),
                        output_dir=str(self.root/'racing')))
         self.record('localization_check', initial_pose=initial)

@@ -28,6 +28,17 @@ track-2 lap, see [How the core racing algorithm works](CORE_ALGORITHM_12_1423S.m
 It traces the frozen SLAM/map provenance, minimum-time generation, pure-pursuit
 and PI controllers, validation, timing checks, optimizations, and alternate modes.
 
+For the experimental periodic nonlinear path/speed optimizer, track_3 crash
+audit, and the remaining gap to the 11 s reference, see
+[Nonlinear lap planning](NONLINEAR_LAP.md).
+
+The **Calibrate 3 m/s** and **Calibrate 4 m/s** buttons each run one bounded straight-line pulse
+and records the coast automatically. See [Calibration steps](CALIBRATION.md)
+before the first user-operated test; no simulator Data Recorder is required.
+
+For the recorded braking-velocity fix and new track_3 candidates, see
+[Track 3 calibrated candidate](TRACK3_CALIBRATED_20261031.md).
+
 ## SETUP
 
 1. Clone the `AutoDRIVE-RoboRacer-Sim-Racing` repository.

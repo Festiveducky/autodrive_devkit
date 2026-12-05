@@ -1,0 +1,115 @@
+{
+  "generator": "nonlinear_ocp",
+  "path_length_m": 57.073844824404816,
+  "configuration": {
+    "sample_spacing": 0.15,
+    "smoothing": 0.035,
+    "body_front": 0.4,
+    "body_rear": 0.12,
+    "body_half_width": 0.14,
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "wheelbase": 0.33,
+    "max_steering_angle": 0.52,
+    "validation_spacing": 0.02,
+    "footprint_spacing": 0.025,
+    "max_iterations": 25,
+    "trust_region": 0.08
+  },
+  "estimated_lap_s": 11.443913409755197,
+  "validation": {
+    "valid": true,
+    "minimum_footprint_clearance_m": 0.1963566754856032,
+    "required_clearance_m": 0.1950306196308954,
+    "self_intersection": false,
+    "peak_curvature_per_m": 1.4066604454212173,
+    "curvature_limit_per_m": 1.73503584924748,
+    "steering_valid": true,
+    "seam_error": 0.0,
+    "dense_samples": 2946,
+    "critical_footprints": [
+      {
+        "parameter": 12.496881156336267,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 42.95180046555766,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 12.337431317020972,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 12.656330995651562,
+        "body_offset": [
+          0.2761904761904762,
+          0.14
+        ]
+      },
+      {
+        "parameter": 42.573107097183836,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 12.177981477705677,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 12.018531638390382,
+        "body_offset": [
+          0.4,
+          0.14
+        ]
+      },
+      {
+        "parameter": 13.015093134110977,
+        "body_offset": [
+          -0.12,
+          0.14
+        ]
+      }
+    ],
+    "planned_steering_rate_rad_s": 1.2760781737959124,
+    "tracking_angle_valid": true
+  },
+  "velocity_limits": {
+    "maximum": 12.0,
+    "friction": 0.75,
+    "grip_fraction": 0.96,
+    "lateral_acceleration": 6.0,
+    "acceleration": 3.5,
+    "deceleration": 6.0,
+    "steering_rate": 1.5,
+    "wheelbase": 0.33,
+    "strategy": "nonlinear_ocp",
+    "maximum_turn_speed": 12.0
+  },
+  "controller_config_sha256": "ef581f401ccccc38ffc342d59db034e71c664165f050b32a12a11300120199d0",
+  "simulation_validated": false,
+  "purpose": "Measured-turn grip envelope and steering rollback; unchanged route and 12 m/s straight bound",
+  "source_path_sha256": "a61be40148ccde9dad5eff23e01333b9075584d0ba44b185137b58f2b9e2ac73",
+  "planned_straights": {
+    "straight_curvature_threshold_per_m": 0.1,
+    "total_straight_m": 19.677877823130455,
+    "longest_straight_m": 11.238787943698497,
+    "peak_speed_m_s": 9.838989239131742,
+    "straight_peak_speed_m_s": 9.838989239131742
+  },
+  "planner": "existing validated line with measured-turn speed envelope"
+}

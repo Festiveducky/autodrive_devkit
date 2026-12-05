@@ -1,5 +1,9 @@
 # Minimum lap time (multistart)
 
+The separately selectable [Nonlinear optimal control planner](NONLINEAR_LAP.md)
+jointly optimizes periodic path and speed states. That guide also records the
+track_3 controller audit and distinguishes model estimates from the 11 s goal.
+
 For a complete end-to-end tutorial with equations and locally defined symbols,
 see [How the 12.1423-second lap works](CORE_ALGORITHM_12_1423S.md).
 That case study distinguishes the shared warm-start/knot improvements from the

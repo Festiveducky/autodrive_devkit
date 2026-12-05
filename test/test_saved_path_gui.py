@@ -56,6 +56,61 @@ def test_move_switches_track_and_preserves_selected_saved_path(window):
     assert view.delete_button.instate(['disabled'])
 
 
+@pytest.mark.parametrize('speed,button', [(3., 'calibration_button'), (4., 'calibration4_button')])
+def test_calibration_button_dispatches_without_saved_route_and_disables_until_done(window, monkeypatch, speed, button):
+    import threading
+    view, _ = window
+    dispatched = []
+    class FakeThread:
+        def __init__(self, **kwargs):
+            dispatched.append(kwargs)
+        def start(self):
+            pass
+    monkeypatch.setattr(threading, 'Thread', FakeThread)
+    view.records = {}
+    view.preset.set('')
+    getattr(view, button).invoke()
+    assert dispatched[-1]['args'][0] == 'calibrate'
+    assert dispatched[-1]['kwargs']['calibration_speed'] == speed
+    assert view.busy and view.calibration_button.instate(['disabled'])
+    assert view.calibration4_button.instate(['disabled'])
+    view.messages.put(None)
+    view.poll()
+    assert not view.busy and not view.calibration_button.instate(['disabled'])
+    assert not view.calibration4_button.instate(['disabled'])
+
+
+def test_calibration_execute_builds_and_dispatches_through_owned_launcher(window, monkeypatch):
+    import sys
+    view, _ = window
+    gui = sys.modules.get(type(view).__module__)
+    if gui is None:
+        # The test fixture loads the module without registering it in sys.modules.
+        scope = view.worker.__func__.__globals__
+    else:
+        scope = vars(gui)
+    calls = []
+    monkeypatch.setitem(scope, 'prepare', lambda mapping, log: calls.append(('prepare', mapping)))
+    monkeypatch.setitem(scope, 'run', lambda args, log: calls.append(('run', args)))
+    scope['execute']('calibrate')
+    assert calls[0] == ('prepare', False)
+    assert calls[1][0] == 'run' and 'calibrate' in calls[1][1]
+
+
+def test_mapping_mode_selection_persists_after_gui_reload(window):
+    import json
+    view, base = window
+    assert view.mapping_mode.get() == 'Wall follower (right wall)'
+    label = 'Follow the gap (no straight preference)'
+    view.mapping_modes.set(label)
+    view.mapping_modes.event_generate('<<ComboboxSelected>>')
+    view.root.update()
+    saved = json.loads((base/'diagnostics/gui_settings.json').read_text())
+    assert saved['mapping_mode'] == 'follow_gap'
+    reloaded = type(view)(view.root)
+    assert reloaded.mapping_mode.get() == label
+
+
 def test_delete_button_confirms_then_removes_and_refreshes(window, monkeypatch):
     from tkinter import messagebox
     view, base = window
@@ -300,14 +355,14 @@ def test_saved_map_generation_dispatch_and_all_generator_results_are_grouped(win
     (source/'map.json').write_text(json.dumps(dict(map_id='example', name='example', track_id='track_2',
         source='diagnostics/original', map_file='map.yaml', clockwise=False,
         initial_pose=[0, 0, 0], planning_start=[1, 0, 0])))
-    for mode in ('original', 'straight_sprint', 'minimum_time'):
+    for mode in ('original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'):
         folder = base/'generated_paths/example'/mode
         folder.mkdir(parents=True)
         (folder/'generation.json').write_text(json.dumps(dict(map_id='example', generator=mode,
                                                              estimated_lap_s=12., tuning={})))
     view.refresh()
     assert not view.plan_button.instate(['disabled'])
-    assert len(view.generated_paths['values']) == 3
+    assert len(view.generated_paths['values']) == 4
     dispatched = []
 
     class FakeThread:

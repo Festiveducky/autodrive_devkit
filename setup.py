@@ -38,6 +38,7 @@ setup(
             'plan_lap_time = autodrive_roboracer.lap_time_planning:main',
             'nmpc_tracker_node = autodrive_roboracer.nmpc_tracker_node:main',
             'map_localization_node = autodrive_roboracer.map_localization_node:main',
+            'acceleration_calibration = autodrive_roboracer.calibration_session:main',
             'race_session_node = autodrive_roboracer.race_session_node:main',
         ],
     },

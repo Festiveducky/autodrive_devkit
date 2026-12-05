@@ -13,9 +13,9 @@ from autodrive_roboracer.lap_time_sqp import controller_seed_scorer
 
 
 def generate_saved_map(base, source, output, generator, tuning=None,
-                       planning_timeout=240., search_seconds=180., progress_interval=10.):
+                       planning_timeout=900., search_seconds=600., progress_interval=10.):
     base, output = Path(base), Path(output)
-    if generator not in ('original', 'straight_sprint', 'minimum_time'):
+    if generator not in ('original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'):
         raise ValueError('unknown path generator')
     tuning = validate_tuning(tuning)
     item = save_map(base, source)
@@ -57,8 +57,8 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--generator', default='original')
     parser.add_argument('--tuning-json', default='{}')
-    parser.add_argument('--planning-timeout', type=float, default=240.)
-    parser.add_argument('--search-seconds', type=float, default=180.)
+    parser.add_argument('--planning-timeout', type=float, default=900.)
+    parser.add_argument('--search-seconds', type=float, default=600.)
     parser.add_argument('--progress-interval', type=float, default=10.)
     args = parser.parse_args()
     generate_saved_map(args.base, args.source, args.output, args.generator,

@@ -1,0 +1,37 @@
+{
+  "map_id": "launcher_map_20261031T163236_351250Z_e1d4db3867f74d08",
+  "map_source": "saved_maps/launcher_map_20261031T163236_351250Z_e1d4db3867f74d08",
+  "track_id": "track_3",
+  "generator": "nonlinear_ocp",
+  "tuning": {
+    "safety_margin": 0.06,
+    "localization_margin": 0.1,
+    "maximum_speed": 4.0,
+    "maximum_turn_speed": 4.0,
+    "lateral_acceleration": 6.4,
+    "friction": 1.1,
+    "grip_fraction": 0.96,
+    "acceleration": 3.5,
+    "coast_deceleration": 4.5,
+    "steering_rate": 1.15,
+    "trust_speed_profile": false,
+    "lidar_obstacle_guard": true
+  },
+  "estimated_lap_s": 15.242830154297991,
+  "planning_settings": {
+    "planning_timeout": 240.0,
+    "search_seconds": 180.0,
+    "progress_interval": 10.0
+  },
+  "simulator_validated": false,
+  "diagnostic_source": "/home/autodrive_devkit/src/autodrive_devkit/diagnostics/track3_calibrated_20261031.log",
+  "purpose": "4m/s progression after three clean 3m/s laps; same optimized geometry",
+  "calibrated_speed_range_m_s": [
+    0.0,
+    4.4
+  ],
+  "needs_high_speed_calibration": false,
+  "velocity_estimator": "bounded wheel/scan/IMU observer",
+  "source_route": "track3_calibrated_experimental_20261031",
+  "previous_clean_trial": "launcher_run-generated_20261031T183522_503222Z"
+}

@@ -35,7 +35,7 @@ from autodrive_roboracer.track_geometry import (
     TrackMap, PlanningConfig, load_validated_path, footprint_world, footprint_offsets,
 )
 from autodrive_roboracer.local_odometry import scan_points, TimedBuffer
-from autodrive_roboracer.geometric_tracker import GeometricTracker
+from autodrive_roboracer.geometric_tracker import GeometricTracker, rolling_recovery_reference
 from autodrive_roboracer.obstacle_evidence import novel_returns, ObstacleConfirmation
 from autodrive_roboracer.coherent_state import propagate_map_pose
 from autodrive_roboracer.ros_timing import wall_timer
@@ -49,13 +49,24 @@ class NMPCTrackerNode(Node):
         for name, value in {'map_file': '', 'path_file': '', 'output_dir': '/tmp/nmpc',
                             'enabled': False, 'pace': .6, 'tracking_backend': 'mpc',
                             'state_source': 'odometry_tf',
+                            'use_imu_speed_observer': False,
+                            'use_ekf_motion': False,
+                            'race_completion_mode': False,
                             'maximum_map_prediction_age': .3,
                             'geometric_curvature_feedforward': False,
                             'geometric_yaw_feedback_gain': 0.0,
                             'geometric_speed_lookahead': .35,
+                            'geometric_curve_lookahead_angle': 0.,
+                            'geometric_exit_lookahead_gain': 0.,
+                            'geometric_feedforward_preview': -1.,
                             'geometric_feedforward_multiplier': 1.0,
                             'continuous_speed_control': False,
                             'speed_throttle_fall_rate': .1,
+                            'speed_braking_integral_recovery': False,
+                            'speed_maintenance_recovery': False,
+                            'speed_limit_corrective_braking': False,
+                            'speed_neutral_preview': 0.,
+                            'planning_steering_rate_fraction': 1.,
                             'speed_profile_strategy': 'original',
                             'maximum_turn_speed': 12.,
                             'trust_speed_profile': False, 'lidar_obstacle_guard': True,
@@ -63,11 +74,26 @@ class NMPCTrackerNode(Node):
             self.declare_parameter(name, value)
         defaults = MPCConfig()
         self.trust_speed_profile = bool(self.get_parameter('trust_speed_profile').value)
+        self.use_imu_speed_observer = bool(self.get_parameter('use_imu_speed_observer').value)
+        self.use_ekf_motion = bool(self.get_parameter('use_ekf_motion').value)
+        self.race_completion_mode = bool(self.get_parameter('race_completion_mode').value)
         self.lidar_obstacle_guard = bool(self.get_parameter('lidar_obstacle_guard').value)
+        if self.race_completion_mode:
+            self.lidar_obstacle_guard = False
         for f in fields(defaults):
             self.declare_parameter(f.name, getattr(defaults, f.name))
         self.config = MPCConfig(
             **{f.name: self.get_parameter(f.name).value for f in fields(defaults)})
+        for name, value in dict(speed_controller='pi', speed_model_drive_gain=274.,
+                speed_model_hold_offset=.006, speed_model_hold_slope=.0388,
+                speed_model_acceleration_limit=3.5, speed_model_deceleration_limit=7.2,
+                speed_model_delay=.08, corner_grip_reserve=False).items():
+            self.declare_parameter(name, value)
+        self.speed_controller_kind = str(self.get_parameter('speed_controller').value)
+        self.speed_response_delay = float(self.get_parameter('speed_model_delay').value)
+        self.corner_grip_reserve = bool(self.get_parameter('corner_grip_reserve').value)
+        if self.speed_controller_kind not in ('pi', 'inverse_response') or not 0 <= self.speed_response_delay <= .3:
+            raise ValueError('invalid racing speed controller or delay')
         self.pace = float(self.get_parameter('pace').value)
         self.speed_preview = float(self.get_parameter('speed_reference_preview').value)
         if not math.isfinite(self.speed_preview) or not 0 <= self.speed_preview <= 1:
@@ -94,6 +120,7 @@ class NMPCTrackerNode(Node):
             lateral_acceleration=self.config.lateral_acceleration,
             acceleration=self.config.acceleration, deceleration=self.config.coast_deceleration,
             steering_rate=self.config.steering_rate,
+            steering_rate_fraction=float(self.get_parameter('planning_steering_rate_fraction').value),
             maximum_turn_speed=float(self.get_parameter('maximum_turn_speed').value),
             wheelbase=self.config.lf+self.config.lr,
             strategy=str(self.get_parameter('speed_profile_strategy').value)))
@@ -102,6 +129,7 @@ class NMPCTrackerNode(Node):
         self.unrestricted_profile_peak = float(np.max(speed_profile(
             self.route.s, self.route.curvature, self.route.length,
             replace(self.route.limits, maximum=self.config.maximum_speed))))
+        self.route.race_completion_mode = self.race_completion_mode
         if self.pace > self.config.maximum_speed:
             raise ValueError('pace exceeds configured vehicle speed limit')
         if np.max(np.abs(self.route.curvature)) > (
@@ -116,10 +144,16 @@ class NMPCTrackerNode(Node):
         self.worker = (SolverWorker(self.map_file, self.path_file, self.vehicle, self.config)
                        if self.backend == 'mpc' else GeometricTracker(
                            self.route, self.config, trust_speed_profile=self.trust_speed_profile,
+                           curve_lookahead_angle=float(
+                               self.get_parameter('geometric_curve_lookahead_angle').value),
+                           exit_lookahead_gain=float(
+                               self.get_parameter('geometric_exit_lookahead_gain').value),
                            curvature_feedforward=bool(
                                self.get_parameter('geometric_curvature_feedforward').value),
-                           feedforward_preview=(self.config.actuator_delay
-                                                + self.config.steering_time_constant),
+                           feedforward_preview=(
+                               self.config.actuator_delay+self.config.steering_time_constant
+                               if float(self.get_parameter('geometric_feedforward_preview').value) < 0
+                               else float(self.get_parameter('geometric_feedforward_preview').value)),
                            yaw_feedback_gain=float(
                                self.get_parameter('geometric_yaw_feedback_gain').value),
                            speed_lookahead=float(
@@ -142,7 +176,20 @@ class NMPCTrackerNode(Node):
             coast_deceleration=self.config.coast_deceleration,
             lateral_acceleration=self.config.lateral_acceleration),
             continuous=bool(self.get_parameter('continuous_speed_control').value),
+            braking_integral_recovery=bool(
+                self.get_parameter('speed_braking_integral_recovery').value),
             throttle_fall_rate=float(self.get_parameter('speed_throttle_fall_rate').value))
+        if self.speed_controller_kind == 'inverse_response':
+            from autodrive_roboracer.racing_speed_control import RacingSpeedController
+            self.speed_loop = RacingSpeedController(self.speed_loop.config,
+                drive_gain=float(self.get_parameter('speed_model_drive_gain').value),
+                hold_offset=float(self.get_parameter('speed_model_hold_offset').value),
+                hold_slope=float(self.get_parameter('speed_model_hold_slope').value),
+                acceleration_limit=float(self.get_parameter('speed_model_acceleration_limit').value),
+                deceleration_limit=float(self.get_parameter('speed_model_deceleration_limit').value),
+                maintenance_recovery=bool(self.get_parameter('speed_maintenance_recovery').value),
+                limit_corrective_braking=bool(self.get_parameter('speed_limit_corrective_braking').value),
+                neutral_preview=float(self.get_parameter('speed_neutral_preview').value))
         self.enabled = False
         self.startup_capture = None
         self.fault = None
@@ -169,6 +216,7 @@ class NMPCTrackerNode(Node):
         self.wheel_samples = TimedBuffer(maxlen=100)
         self.fused_speed_samples = TimedBuffer(maxlen=100)
         self.ground_speed_samples = TimedBuffer(maxlen=100)
+        self.longitudinal_samples = TimedBuffer(maxlen=150)
         self.yaw_samples = TimedBuffer(maxlen=150)
         self.active_motion_samples = self.wheel_samples
         self.odom_messages = 0
@@ -221,6 +269,8 @@ class NMPCTrackerNode(Node):
                                  self.on_wheel, latest)
         self.create_subscription(TwistWithCovarianceStamped, '/local_odometry/lidar_twist',
                                  self.on_ground_speed, latest)
+        self.create_subscription(TwistWithCovarianceStamped, '/local_odometry/longitudinal_twist',
+                                 self.on_longitudinal_speed, latest)
         self.create_subscription(LaserScan, '/autodrive/roboracer_1/lidar', self.on_scan,
                                  qos_profile_sensor_data)
         self.create_subscription(Imu, '/autodrive/roboracer_1/imu', self.on_imu,
@@ -271,8 +321,10 @@ class NMPCTrackerNode(Node):
                                   - message.header.stamp.sec-message.header.stamp.nanosec/1e9)
         speed = message.twist.twist.linear.x
         covariance = message.twist.covariance[0]
-        if (math.isfinite(speed) and -.1 <= speed <= self.config.maximum_speed
-                and math.isfinite(covariance) and 0 <= covariance < 1.):
+        if (math.isfinite(speed) and -.1 <= speed <= (
+                12. if getattr(self, 'use_ekf_motion', False) else self.config.maximum_speed)
+                and math.isfinite(covariance) and covariance >= 0
+                and (covariance < 1. or getattr(self, 'race_completion_mode', False))):
             stamp = message.header.stamp.sec+message.header.stamp.nanosec/1e9
             self.fused_speed_samples.add(stamp, max(0., speed))
 
@@ -307,6 +359,16 @@ class NMPCTrackerNode(Node):
                 and -.2 <= speed <= self.config.maximum_speed
                 and 0 <= message.twist.covariance[0] < 1.):
             self.ground_speed_samples.add(stamp, max(0., speed))
+
+    def on_longitudinal_speed(self, message):
+        if not self.use_imu_speed_observer:
+            return
+        stamp = message.header.stamp.sec+message.header.stamp.nanosec/1e9
+        speed = message.twist.twist.linear.x
+        if (message.header.frame_id == 'roboracer_1' and math.isfinite(speed)
+                and 0 <= speed <= 12.
+                and 0 <= message.twist.covariance[0] < 1.):
+            self.longitudinal_samples.add(stamp, speed)
 
     @staticmethod
     def pose_values(message):
@@ -422,7 +484,7 @@ class NMPCTrackerNode(Node):
                                    footprint_offsets(self.vehicle, dense=True))
             clearance = float(self.grid.clearance(body).min())
             _, required = tracking_margins(self.vehicle, self.config)
-            if clearance < required-.001:
+            if clearance < required-.001 and not getattr(self, 'race_completion_mode', False):
                 response.success = False
                 response.message = (f'initial body clearance {clearance:.3f} m below '
                                     f'{required:.3f} m; reset/relocalize before arming')
@@ -432,6 +494,7 @@ class NMPCTrackerNode(Node):
             response.success, response.message = False, str(exc)
             return response
         self.enabled, self.fault, self.progress = True, None, None
+        self.rolling_map_state = None
         self.last_projection_stamp = self.last_projection_speed = None
         self.projection_failure_since = None
         self.startup_capture = InitialPathCapture(initial_error, initial_heading)
@@ -456,6 +519,13 @@ class NMPCTrackerNode(Node):
                      0. if self.state_source == 'map_pose' else now-self.odom_time)
         if oldest > self.config.sensor_timeout:
             return 'stale motion, scan or steering feedback'
+        if getattr(self, 'race_completion_mode', False):
+            motion_now = self.get_clock().now().nanoseconds/1e9
+            if (not self.fused_speed_samples.samples
+                    or not -1e-6 <= motion_now-self.fused_speed_samples.samples[-1][0]
+                    <= self.config.sensor_timeout):
+                return 'fresh EKF motion unavailable'
+            return None
         if self.state_source == 'map_pose':
             age = (math.inf if self.map_pose is None else
                    self.get_clock().now().nanoseconds/1e9
@@ -463,12 +533,25 @@ class NMPCTrackerNode(Node):
             if age > self.maximum_pose_age:
                 return 'stale matched map pose'
             motion_now = self.get_clock().now().nanoseconds/1e9
+            if getattr(self, 'use_imu_speed_observer', False):
+                if (not self.longitudinal_samples.samples
+                        or not -1e-6 <= motion_now-self.longitudinal_samples.samples[-1][0]
+                        <= self.config.sensor_timeout):
+                    return 'bounded longitudinal velocity unavailable'
+            if getattr(self, 'use_ekf_motion', False) and (
+                    not self.fused_speed_samples.samples
+                    or not -1e-6 <= motion_now-self.fused_speed_samples.samples[-1][0]
+                    <= self.config.sensor_timeout):
+                return 'fresh EKF motion unavailable'
             alternatives = (self.fused_speed_samples, self.ground_speed_samples)
-            if (now-self.wheel_time > self.config.sensor_timeout
+            if (not getattr(self, 'use_imu_speed_observer', False)
+                    and now-self.wheel_time > self.config.sensor_timeout
                     and not any(b.samples and motion_now-b.samples[-1][0]
                                 <= self.config.sensor_timeout for b in alternatives)):
                 return 'stale wheel velocity'
-        if now-self.health_time > 1 or not self.health.get('tracking_valid'):
+        motion_bridge = (getattr(self, 'use_imu_speed_observer', False)
+                         and self.health.get('motion_prediction_valid'))
+        if now-self.health_time > 1 or not (self.health.get('tracking_valid') or motion_bridge):
             return 'local odometry unavailable'
         predicting = (self.state_source == 'map_pose' and self.map_pose is not None
                       and age <= self.maximum_pose_age)
@@ -576,11 +659,28 @@ class NMPCTrackerNode(Node):
         self.motion_source = 'wheel' if samples is self.wheel_samples else 'filtered_odometry'
         if samples is ground:
             self.motion_source = 'scan_ground_speed'
+        if getattr(self, 'use_imu_speed_observer', False):
+            samples = self.longitudinal_samples
+            self.motion_source = 'wheel_scan_imu'
+        if getattr(self, 'use_ekf_motion', False):
+            samples = self.fused_speed_samples
+            self.motion_source = 'ekf_wheel_imu'
         self.active_motion_samples = samples
+        map_stamp = stamp
+        if getattr(self, 'race_completion_mode', False):
+            cache = getattr(self, 'rolling_map_state', None)
+            if cache is not None and (map_stamp <= cache['map_stamp'] or now-stamp > maximum_age):
+                pose, stamp = cache['pose'], cache['stamp']
+            maximum_age = 1.
         rear, speed, rate, delta = propagate_map_pose(
             pose, stamp, now, samples, self.steering_samples,
             self.command_history, self.config, maximum_pose_age=maximum_age,
             yaw_samples=getattr(self, 'yaw_samples', None))
+        if getattr(self, 'race_completion_mode', False):
+            self.rolling_map_state = dict(pose=rear.copy(), stamp=now, map_stamp=map_stamp)
+            self.recovering, self.pose_uncertainty = False, 0.
+            return np.r_[rear[:2]+self.config.lr*np.array([math.cos(rear[2]), math.sin(rear[2])]),
+                         rear[2], speed, self.config.lr*rate, rate, delta]
         self.recovering = now-stamp > self.config.sensor_timeout
         self.pose_uncertainty = (0. if not self.recovering else
                                  .015+.06*(now-stamp-self.config.sensor_timeout)
@@ -603,7 +703,8 @@ class NMPCTrackerNode(Node):
 
     def obstacle_reason(self, state):
         """Check newly observed obstacles along the stopping-distance route preview."""
-        if not getattr(self, 'lidar_obstacle_guard', True):
+        if (getattr(self, 'race_completion_mode', False)
+                or not getattr(self, 'lidar_obstacle_guard', True)):
             return None
         scan, matched = None, None
         for receipt, candidate in reversed(self.scans):
@@ -767,10 +868,11 @@ class NMPCTrackerNode(Node):
                     self.heading_error = angle_error
                     body = footprint_world(rear[None, :], state[2:3],
                                            footprint_offsets(self.vehicle, dense=True))
-                    if (tracking_error > self.config.maximum_tracking_error
+                    if (not getattr(self, 'race_completion_mode', False) and (
+                            tracking_error > self.config.maximum_tracking_error
                             or abs(angle_error) > 1.2
                             or self.grid.clearance(body).min()
-                            < self.hard_margin+self.pose_uncertainty):
+                            < self.hard_margin+self.pose_uncertainty)):
                         self.stop('tracking error or body clearance exceeded')
                         reason = self.fault
                     else:
@@ -783,7 +885,8 @@ class NMPCTrackerNode(Node):
                                          self.startup_capture.limit(
                                              physics_now, tracking_error, angle_error,
                                              healthy=not self.recovering))
-                        if getattr(self, 'trust_speed_profile', False):
+                        if (getattr(self, 'trust_speed_profile', False)
+                                or getattr(self, 'race_completion_mode', False)):
                             capture_limit = math.inf
                         if self.backend == 'pure_pursuit':
                             point, heading, curvature, velocity = self.route.at(self.progress)
@@ -793,10 +896,11 @@ class NMPCTrackerNode(Node):
                             profile_speed = float(velocity)
                             velocity = min(velocity, capture_limit)
                             if self.recovering and not getattr(self, 'trust_speed_profile', False):
-                                # Preserve the existing command through a rejected
-                                # pose rather than resetting it to a noisy velocity
-                                # measurement. Recovery never raises the pace.
-                                velocity = min(float(velocity), self.previous_command[0])
+                                # Coast requests are not physical velocity resets.
+                                # Permit a rolling restart, bounded by the profile
+                                # and measured speed, without accelerating recovery.
+                                velocity = rolling_recovery_reference(
+                                    velocity, self.previous_command[0], state[3])
                             horizon = np.array([[*point, float(heading), float(velocity),
                                                  float(curvature)]])
                             queued = None
@@ -830,8 +934,17 @@ class NMPCTrackerNode(Node):
                             desired_speed = desired
                             speed = state[3]
                             self.speed_loop.config.target_speed = max(.01, desired)
+                            speed_options = {}
+                            if getattr(self, 'speed_controller_kind', 'pi') == 'inverse_response':
+                                speed_options['trajectory_acceleration'] = self.route.acceleration_at(
+                                    self.progress+max(0., speed)*self.speed_response_delay)
+                                if self.corner_grip_reserve:
+                                    _, _, local_curvature, _ = self.route.at(self.progress)
+                                    speed_options['lateral_acceleration'] = max(
+                                        speed*speed*abs(local_curvature), abs(speed*state[5]))
                             throttle, _ = self.speed_loop.step(speed, delta/.52, 100., dt,
-                                trust_target=getattr(self, 'trust_speed_profile', False))
+                                trust_target=getattr(self, 'trust_speed_profile', False),
+                                envelope_target=True, **speed_options)
                             steering = normalized_steering(delta, self.config)
                             if desired < .03:
                                 throttle = 0.
@@ -886,6 +999,17 @@ class NMPCTrackerNode(Node):
         self.heartbeat_command = (throttle, steering) if tracking or self.stopping else None
         self.heartbeat_stamp = physics_now
         solution = self.last_solution or {}
+        longitudinal = getattr(self, 'longitudinal_samples', None)
+        speed_measurement_age = (None if longitudinal is None or not longitudinal.samples else
+                                 physics_now-longitudinal.samples[-1][0])
+        steering_samples = getattr(self, 'steering_samples', None)
+        feedback_angle = feedback_rate = None
+        if steering_samples is not None and steering_samples.samples:
+            feedback_angle = float(steering_samples.samples[-1][1])
+            if len(steering_samples.samples) > 1:
+                first, last = steering_samples.samples[-2], steering_samples.samples[-1]
+                if last[0] > first[0]:
+                    feedback_rate = float((last[1]-first[1])/(last[0]-first[0]))
         status = {'stamp_s': self.get_clock().now().nanoseconds/1e9, 'enabled': self.enabled,
                   'healthy': self.enabled and reason == 'tracking' and not self.recovering,
                   'stopping_on_path': self.stopping,
@@ -894,6 +1018,9 @@ class NMPCTrackerNode(Node):
                                                    and self.startup_capture.active),
                   'pose_uncertainty_radius_m': self.pose_uncertainty,
                   'motion_source': self.motion_source,
+                  'corrected_speed_input_age_s': speed_measurement_age,
+                  'ekf_predicting_without_speed_input': bool(getattr(self, 'use_ekf_motion', False)
+                      and (speed_measurement_age is None or speed_measurement_age > .15)),
                   'tracking_backend': self.backend,
                   'state_source': self.state_source,
                   'coasting_steering_hold': bool(not tracking and steering != 0.),
@@ -913,9 +1040,16 @@ class NMPCTrackerNode(Node):
                   'control_dt_s': dt,
                   'duplicate_physics_ticks': self.duplicate_physics_ticks,
                   'speed_loop_reference_m_s': self.speed_loop.reference,
+                  'speed_loop_integral': self.speed_loop.integral,
+                  'speed_controller': getattr(self, 'speed_controller_kind', 'pi'),
+                  'profile_acceleration_m_s2': getattr(self.speed_loop, 'feedforward_acceleration', None),
+                  'requested_acceleration_m_s2': getattr(self.speed_loop, 'requested_acceleration', None),
                   'profile_speed_reference_m_s': profile_speed,
                   'measured_motion_speed_m_s': None if state is None else float(state[3]),
                   'trust_speed_profile': bool(getattr(self, 'trust_speed_profile', False)),
+                  'use_imu_speed_observer': bool(getattr(self, 'use_imu_speed_observer', False)),
+                  'use_ekf_motion': bool(getattr(self, 'use_ekf_motion', False)),
+                  'race_completion_mode': bool(getattr(self, 'race_completion_mode', False)),
                   'lidar_obstacle_guard_enabled': bool(getattr(self, 'lidar_obstacle_guard', True)),
                   'input_ready': self.input_health() is None,
                   'speed_preview_s': self.speed_preview,
@@ -927,11 +1061,18 @@ class NMPCTrackerNode(Node):
                                     else self.last_solution['command'][0]),
                   'progress_m': self.progress, 'throttle': throttle, 'steering': steering,
                   'steering_requested_rad': solution.get('steering_requested_rad'),
+                  'steering_commanded_rad': steering*self.config.steering_gain,
+                  'steering_feedback_rad': feedback_angle,
+                  'steering_feedback_rate_rad_s': feedback_rate,
+                  'planning_steering_rate_rad_s': self.route.limits.steering_rate*self.route.limits.steering_rate_fraction,
                   'steering_slew_interval_s': solution.get('steering_slew_interval_s'),
                   'geometric_steering_rad': solution.get('geometric_steering_rad'),
                   'yaw_steering_correction_rad': solution.get('yaw_steering_correction_rad'),
                   'measured_yaw_rate_rad_s': solution.get('measured_yaw_rate_rad_s'),
                   'steering_speed_m_s': solution.get('steering_speed_m_s'),
+                  'lookahead_m': solution.get('lookahead_m'),
+                  'nominal_lookahead_m': solution.get('nominal_lookahead_m'),
+                  'exit_lookahead_fraction': solution.get('exit_lookahead_fraction'),
                   'feedforward_multiplier': solution.get('feedforward_multiplier'),
                   'feedforward_curvature_1_m': solution.get('feedforward_curvature_1_m'),
                   'feedback_curvature_1_m': solution.get('feedback_curvature_1_m'),

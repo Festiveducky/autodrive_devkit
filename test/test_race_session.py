@@ -9,9 +9,27 @@ import pytest
 pytestmark = pytest.mark.skipif(not importlib.util.find_spec('rclpy'), reason='ROS required')
 
 
+def test_frontend_receives_observer_option_and_physical_measurement_speed_limit():
+    from pathlib import Path
+    from autodrive_roboracer.race_session_node import RaceSession
+    calls = []
+    node = SimpleNamespace(root=Path('/tmp/test'), share=Path(__file__).resolve().parents[1],
+        options=dict(calibration_file='unused', generated_directory='/tmp/generated'), imu_speed_observer=True,
+        start=lambda *a, **kw: calls.append((a, kw)))
+    RaceSession.start_inputs(node, .059, dict(use_sim_time=True))
+    frontend = next(kw['parameters'] for a, kw in calls if a[0] == 'frontend')
+    assert frontend['use_imu_speed_observer'] is True
+    assert frontend['max_speed'] == 12.
+    ekf_args, _ = next(call for call in calls if call[0][0] == 'ekf')
+    assert ekf_args[4] is None
+    assert ekf_args[5]['twist0'] == '/local_odometry/longitudinal_twist'
+    assert 'odom0' not in ekf_args[5]
+
+
 def session(directory):
     from autodrive_roboracer.race_session_node import RaceSession
     fake = MagicMock()
+    fake.imu_speed_observer = False
     fake.root = directory
     fake.share = directory
     calibration = directory/'encoder.json'
@@ -57,7 +75,7 @@ def session(directory):
     return RaceSession, fake, order
 
 
-@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time'])
+@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def test_generated_run_uses_saved_pose_and_exact_profile_without_mapping_or_planning(tmp_path, generator):
     cls, fake, order = session(tmp_path)
     fake.options.update(preset_library=str(tmp_path/'saved_profiles'), generated_directory='/tmp/generated',
@@ -106,7 +124,7 @@ def test_continuous_generated_stop_disarms_before_a_clean_finish(tmp_path):
     assert fake.record.call_args.kwargs['user_stopped']
 
 
-@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time'])
+@pytest.mark.parametrize('generator', ['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def test_one_run_handoff_preserves_bridge_odometry_and_stopped_pose(tmp_path, generator):
     cls, fake, order = session(tmp_path)
     fake.options['path_generator'] = generator

@@ -14,6 +14,62 @@ from autodrive_roboracer.nonlinear_mpc import MPCConfig
 
 class CoherentStateTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS message classes')
+    def test_health_accepts_only_fresh_bounded_motion_during_wheel_rejection(self):
+        from unittest.mock import patch
+        from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode
+        motion = TimedBuffer()
+        motion.add(1., 1.4)
+        node = SimpleNamespace(config=MPCConfig(), state_source='map_pose',
+            scan_time=10., steer_time=10., odom_time=10., map_time=10., wheel_time=8.,
+            health_time=10., health=dict(tracking_valid=False, motion_prediction_valid=True),
+            map_health=dict(tracking_valid=True, mode='localization'), maximum_pose_age=.9,
+            map_pose=SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0))),
+            longitudinal_samples=motion, use_imu_speed_observer=True,
+            fused_speed_samples=TimedBuffer(), ground_speed_samples=TimedBuffer(),
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1100000000)))
+        with patch('autodrive_roboracer.nmpc_tracker_node.time.monotonic', return_value=10.1):
+            self.assertIsNone(NMPCTrackerNode.input_health(node))
+            node.longitudinal_samples = TimedBuffer()
+            self.assertEqual(NMPCTrackerNode.input_health(node), 'bounded longitudinal velocity unavailable')
+
+    @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS message classes')
+    def test_observer_keeps_measured_overspeed_above_a_low_command_ceiling(self):
+        from geometry_msgs.msg import TwistWithCovarianceStamped
+        from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode
+        message = TwistWithCovarianceStamped()
+        message.header.frame_id, message.header.stamp.sec = 'roboracer_1', 1
+        message.twist.twist.linear.x = 3.3
+        message.twist.covariance[0] = .1
+        node = SimpleNamespace(use_imu_speed_observer=True, config=MPCConfig(maximum_speed=3.),
+                               longitudinal_samples=TimedBuffer())
+        NMPCTrackerNode.on_longitudinal_speed(node, message)
+        self.assertAlmostEqual(float(node.longitudinal_samples.samples[-1][1]), 3.3)
+
+    @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS message classes')
+    def test_imu_bridge_propagates_pose_while_raw_wheels_report_zero(self):
+        from geometry_msgs.msg import PoseWithCovarianceStamped
+        from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode
+        message = PoseWithCovarianceStamped()
+        message.header.frame_id, message.header.stamp.sec = 'map', 1
+        message.pose.pose.orientation.w = 1.
+        wheels, motion, steering = TimedBuffer(), TimedBuffer(), TimedBuffer()
+        for t in (.9, 1., 1.1, 1.2):
+            wheels.add(t, 0.)
+            motion.add(t, 1.4)
+            steering.add(t, 0.)
+        node = SimpleNamespace(map_pose=message, config=MPCConfig(), wheel_samples=wheels,
+            use_imu_speed_observer=True, longitudinal_samples=motion,
+            steering_samples=steering, command_history=[], pose_values=NMPCTrackerNode.pose_values,
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=1200000000)))
+        state = NMPCTrackerNode.matched_state(node)
+        self.assertAlmostEqual(state[3], 1.4)
+        self.assertAlmostEqual(state[0]-.165, .28)
+        self.assertEqual(node.motion_source, 'wheel_scan_imu')
+        node.longitudinal_samples = TimedBuffer()
+        with self.assertRaises(ValueError):
+            NMPCTrackerNode.matched_state(node)  # Never fall back to false raw zero.
+
+    @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS message classes')
     def test_controller_preserves_scan_pose_frame_and_rear_to_com_conversion(self):
         from geometry_msgs.msg import PoseWithCovarianceStamped
         from autodrive_roboracer.nmpc_tracker_node import NMPCTrackerNode

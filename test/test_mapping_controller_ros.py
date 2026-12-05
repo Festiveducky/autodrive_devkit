@@ -6,6 +6,8 @@ import tempfile
 import time
 import unittest
 
+import numpy as np
+
 
 @unittest.skipUnless(importlib.util.find_spec('rclpy'), 'requires ROS 2')
 class MappingRosTests(unittest.TestCase):
@@ -63,6 +65,11 @@ class MappingRosTests(unittest.TestCase):
                 spin(.4)
                 self.assertFalse(node.enabled)
                 from std_srvs.srv import SetBool
+                node.history = [np.array([1., 0.])]
+                node.previous_angle = 1.
+                node.enable(SetBool.Request(data=False), SetBool.Response())
+                self.assertFalse(node.history)
+                self.assertEqual(node.previous_angle, 0.)
                 reply = node.require_map(SetBool.Request(data=True), SetBool.Response())
                 self.assertTrue(reply.success)
                 node.require_map(SetBool.Request(data=False), SetBool.Response())
@@ -132,6 +139,57 @@ class MappingRosTests(unittest.TestCase):
                 node.log.close()
                 node.destroy_node()
                 driver.destroy_node()
+                if rclpy.ok():
+                    rclpy.shutdown()
+
+    def test_slam_route_uses_map_transform_and_stops_for_stale_grid(self):
+        import rclpy
+        from geometry_msgs.msg import TransformStamped
+        from nav_msgs.msg import Odometry, OccupancyGrid
+        from autodrive_roboracer.mapping_controller_node import MappingControllerNode
+        from test_mapping_exploration import hairpin_grid, scan_at
+
+        with tempfile.TemporaryDirectory() as directory:
+            # This test never spins or enables the driver; all actuators and TF
+            # are nevertheless isolated from the simulator and any running race.
+            args = ['--ros-args', '-p', f'output_dir:={directory}']
+            for topic in ('/autodrive/roboracer_1/throttle_command',
+                          '/autodrive/roboracer_1/steering_command', '/tf', '/tf_static'):
+                args += ['-r', topic+':=/exploration_test'+topic]
+            rclpy.init(args=args)
+            node = MappingControllerNode()
+            try:
+                node.odom = Odometry()
+                node.odom.pose.pose.position.x = 5.
+                node.odom.pose.pose.position.y = 6.
+                node.odom.pose.pose.orientation.w = 1.
+                grid = hairpin_grid()
+                node.on_scan(scan_at(grid, [5., 6., 0.]))
+                self.assertIn('fresh SLAM', node.exploration_command(time.monotonic()).reason)
+                msg = OccupancyGrid()
+                msg.header.frame_id = 'map'
+                msg.info.width, msg.info.height = grid.shape[1], grid.shape[0]
+                msg.info.resolution = .1
+                msg.info.origin.orientation.w = 1.
+                msg.data = grid.ravel().tolist()
+                node.on_grid(msg)
+                self.assertIn('transform', node.exploration_command(time.monotonic()).reason)
+                transform = TransformStamped()
+                transform.header.frame_id, transform.child_frame_id = 'map', 'odom'
+                transform.header.stamp = node.get_clock().now().to_msg()
+                transform.transform.rotation.w = 1.
+                node.buffer.set_transform(transform, 'exploration_test')
+                node.history = [np.array([x, 6.]) for x in np.arange(1.5, 5., .15)]
+                command = node.exploration_command(time.monotonic())
+                self.assertEqual(command.reason, 'driving')
+                self.assertLess(node.explorer.goal[1], 3.)
+                self.assertTrue(node.navigation_file.exists())
+                node.grid_time = time.monotonic()-3.1
+                self.assertIn('fresh SLAM', node.exploration_command(time.monotonic()).reason)
+                self.assertFalse(node.enabled)
+            finally:
+                node.log.close()
+                node.destroy_node()
                 if rclpy.ok():
                     rclpy.shutdown()
 

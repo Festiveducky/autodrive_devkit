@@ -438,7 +438,7 @@ Both speeds are scalars. Subtraction produces their disagreement; absolute value
 
 The comparison is suppressed when scan geometry cannot independently observe forward motion. Two parallel walls cannot reliably certify a forward-speed correction.
 
-The accepted wheel twist gets uncertainty rather than being treated as exact. Its forward standard deviation is at least 0.5 m/s and grows with speed; unmeasured lateral/yaw components have very large uncertainty.
+The accepted wheel twist gets uncertainty rather than being treated as exact. Its forward standard deviation is max(0.25 m/s, 0.3 times the speed magnitude), and its variance is the square of that value; unmeasured lateral/yaw components have very large uncertainty. Section 7.7 follows that covariance into the EKF.
 
 ### 5.3 How optional calibration is estimated
 
@@ -753,6 +753,202 @@ Lag smoothing can revise a recent EKF trajectory when a delayed scan arrives. Di
 The frozen-map localizer therefore uses continuous **raw scan odometry** for its motion initialization, not differences between retrospectively revised EKF poses. The racing controller's selected map-pose mode uses timestamped accepted map poses and measured motion buffers. The EKF still exists for local fusion, TF, mapping, supervision, and fallback motion information.
 
 This distinction is easy to miss if one assumes every node uses the filtered pose in the same way.
+
+### 7.4 Follow the actual sensor inputs into the filter
+
+Think of the EKF as maintaining a travel notebook. One page contains its current best estimate of position, direction, and motion. A second page records how uncertain those estimates are. Before hearing a new report, it advances the notebook using its motion model. When a report arrives, it compares the report with the predicted value and adjusts the notebook by an amount determined by their uncertainties.
+
+The EKF does **not** receive the entire raw LiDAR scan and decide which laser beam to trust. The custom frontend first converts sensors into measurements the EKF understands. The [frozen EKF configuration](saved_profiles/track_2_12p1423s_20261029T041753Z/parameters/ekf_parameters.yaml) selects these inputs:
+
+| Physical source | Processing before the EKF | Configured input topic | Quantities selected for fusion |
+|---|---|---|---|
+| LiDAR ranges | Scan-to-scan wall matching, sensor-to-body conversion, accumulation of pose and its covariance | `/local_odometry/lidar_odometry` (`nav_msgs/Odometry`) | Local-odometry X position, Y position, and yaw |
+| Left and right wheel encoders | Time pairing, fixed 0.059 m/raw-unit conversion, 0.1 s speed window, plausibility and supported scan-consistency checks | `/local_odometry/wheel_twist` (`TwistWithCovarianceStamped`) | Body-forward velocity only |
+| Gyroscope | Finite/frame/time checks and recent LiDAR turn-rate corroboration | `/local_odometry/imu` (`sensor_msgs/Imu`) | Yaw rate only |
+
+Yaw is the heading angle; yaw rate is how quickly that angle changes. They are different measurements with different units. LiDAR supplies a local heading estimate, while the validated gyro supplies a rate of turning. Wheel speed is forward in the body axes, rather than the rate of change of map X regardless of heading.
+
+The frontend also publishes `/local_odometry/lidar_twist`, but that topic is **not selected as a direct EKF input** in this profile. Likewise, a message containing a field does not establish that the filter uses it. The Boolean input masks select fields individually. The wheel message's zero lateral velocity is not fused as an exact “no sideways slip” observation. Simulator absolute position, simulator absolute orientation, cameras, and IMU linear acceleration are not selected as measured inputs here. The IMU adapter explicitly marks orientation and acceleration unavailable.
+
+The fixed map is handled by the separate scan-to-map localizer in section 10. This EKF estimates local motion in `odom`; it does not itself match walls to that map. Its output includes fused odometry and the `odom`-to-`roboracer_1` transform. Section 7.3 explains why the record's racing controller uses accepted map poses and measured-motion propagation rather than simply treating the EKF position as the racing map pose.
+
+### 7.5 What is actually inside the state and the prediction?
+
+The external filter has 15 state slots, in this order:
+
+| Slots, counting from 1 | Stored estimates | Coordinate meaning |
+|---|---|---|
+| 1–3 | X, Y, Z | Position in the local world/odom frame |
+| 4–6 | Roll, pitch, yaw | Orientation angles |
+| 7–9 | Forward, sideways, vertical velocity | Translational velocity in body axes |
+| 10–12 | Roll, pitch, yaw angular velocity | Rotation rates |
+| 13–15 | Forward, sideways, vertical acceleration | Translational acceleration state |
+
+`two_d_mode: true` keeps the estimate planar. The software still uses the 15-slot layout; planar operation does not turn every internal matrix into a 3-by-3 matrix. A state slot can exist and be predicted without receiving its own direct sensor measurement. In particular, forward/sideways acceleration are model states here, not directly fused IMU acceleration measurements. The configuration and state order follow the [upstream sensor-configuration description](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/doc/configuring_robot_localization.rst).
+
+The prediction uses estimated velocity, orientation, acceleration, and elapsed time to advance the state. For intuition only, if we temporarily ignore sideways motion and acceleration, forward speed v over a short time h moves X by approximately $hv\cos\psi$ and Y by approximately $hv\sin\psi$; yaw advances by approximately $hr$. Here h is elapsed seconds, psi is heading, and r is yaw rate. These scalar products resolve body-forward travel into odom-axis distances. The full external model includes the additional state components.
+
+The filter is “extended” because orientation makes the motion relationship nonlinear: rotating a velocity uses sine and cosine. F is the local sensitivity table used to propagate uncertainty through that nonlinear prediction. It is not a table of sensor weights.
+
+The saved parameters do not enable command-based prediction through `use_control`. Its upstream default is false. Consequently, this EKF is not using the planned route, requested throttle, or pure-pursuit steering request as a promise of achieved motion. Measured-speed and actuator-history propagation in section 22 is another part of the stack. See the upstream [control-input parameter description](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/doc/state_estimation_nodes.rst#L160).
+
+### 7.6 P, Q, and R_z answer three different uncertainty questions
+
+Here **R_z means measurement-noise covariance**, the same object denoted R or $R_k$ in section 7.2. Its subscript labels its association with measurement z. It does not mean a rotation about the z axis. It also does not mean the covariance of the raw measurement values over an entire changing drive: genuine vehicle motion is not sensor error.
+
+| Table | The question it answers | Where it comes from here |
+|---|---|---|
+| P | How uncertain is the current state estimate, including linked errors between its components? | Maintained by prediction and correction inside the filter |
+| Q | How much uncertainty should the motion prediction add because the model is imperfect? | The configured `process_noise_covariance`, with time scaling in prediction |
+| R_z | How uncertain is this incoming measurement's error after its preprocessing and coordinate handling? | Covariance fields supplied by that measurement's publisher and prepared for fusion |
+| S | How uncertain should the difference between this measurement and our prediction be? | Combine predicted-measurement uncertainty with R_z |
+| K | How should that difference change our state estimate? | Calculated from P, the measurement-selection relationship H, and R_z |
+
+R_z stores **variances**, not confidence percentages and not standard deviations. A speed standard deviation of 0.25 m/s corresponds to variance 0.0625 (m/s)². A yaw-rate standard deviation of 0.2 rad/s corresponds to variance 0.04 (rad/s)². Larger variance means the measurement is declared less precise. The Kalman gain K converts those uncertainty descriptions into an actual correction recipe.
+
+P and R_z can also have off-diagonal entries. For an x/y/yaw measurement, an x/y entry describes how its position errors tend to vary together; an x/yaw entry describes linked position and heading errors. Such links matter after rotating a sensor or accumulating uncertain turns. Their units differ: x variance is m², yaw variance is rad², and x/yaw covariance is m·rad. Comparing their raw numbers as though they were percentages would be misleading.
+
+The publisher chooses or estimates these noise descriptions. The EKF does not automatically discover the true sensor noise from one surprising reading. If a publisher claims unrealistically small covariance for a wrong measurement, the filter can trust that wrong measurement too much. R_z is a modeled description of uncertainty, not an independent certificate that the observation is accurate or unbiased.
+
+### 7.7 Where the three measurement covariances come from
+
+The following values come from the archived [sensor publisher](saved_profiles/track_2_12p1423s_20261029T041753Z/runtime/autodrive_roboracer/local_odometry_node.py) and [scan-matching implementation](saved_profiles/track_2_12p1423s_20261029T041753Z/runtime/autodrive_roboracer/local_odometry.py).
+
+**Wheel forward speed.** The publisher chooses a speed-dependent standard deviation and squares it:
+
+$$
+\sigma_w=\max(0.25,0.3|v_w|),\qquad R_{z,w}=[\sigma_w^2].
+$$
+
+**Every symbol:** $v_w$ is measured wheel-forward speed in m/s; $\sigma_w$ is its assigned standard deviation in m/s; 0.25 is the minimum standard deviation in m/s; 0.3 is a dimensionless relative factor; $R_{z,w}$ is the one-component wheel-speed noise covariance before any additional planar constraints; brackets denote a 1-by-1 matrix.
+
+**Read it this way:** The faster the wheels report motion, the less absolute precision the adapter claims. A 4 m/s wheel reading receives standard deviation 1.2 m/s and variance 1.44 (m/s)². At very low speed, standard deviation cannot fall below 0.25 m/s.
+
+**What the objects store and how they combine:** This effective measurement has one selected component, so its covariance has one entry. Taking the maximum selects the standard deviation; squaring converts it to variance. The original ROS twist covariance is 6-by-6, ordered three linear then three angular components. The adapter initializes unmeasured components with very large variance (1,000,000) and embeds its planar block at indices 0, 1, and 5. The input mask still selects only forward velocity. An ignored field is excluded, rather than fused with a small-but-nonzero weight because of those placeholder variances.
+
+**Gyro yaw rate.** The adapter assigns yaw-rate variance **0.04 (rad/s)²**, corresponding to standard deviation **0.2 rad/s**. It writes this at index 8 of the IMU's flattened 3-by-3 angular-velocity covariance, the z/z entry. The selected yaw-rate R_z is therefore effectively the 1-by-1 matrix `[0.04]`, before additional planar constraints.
+
+Publishing is itself conditional: there must be an accepted LiDAR scan less than 0.2 s old and gyro turn rate must differ from the frontend's accepted LiDAR-derived yaw rate by less than 0.05 rad/s. The **0.05 agreement gate** and the **0.2 assigned standard deviation** do different jobs. The gate decides whether to send an observation; the variance states how uncertain a sent observation is. Neither is a hard bound on the true sensor error. If corroboration expires, raw gyro data may remain useful to initialize matching, but it is not automatically published as an EKF measurement.
+
+**LiDAR x/y/yaw pose.** There is no single fixed “LiDAR noise = 0.01” setting for this input. For a full-geometry scan match, its increment covariance is approximately the inverse fit normal matrix times a residual-variance estimate. That variance is the larger of mean squared point-to-line residual and $(0.002\text{ m})^2$. Well-supported motion directions tend to have smaller uncertainty; weak directions tend to have larger uncertainty. Partial-geometry matches use a separate eigenmode-based construction so the unobserved mode is not falsely treated as precise.
+
+That increment covariance is converted from LiDAR motion to rear-axle motion using a sensitivity matrix. The publisher adds a small diagonal increment floor `[2e-6, 2e-6, 1e-7]` in the corresponding x/y/yaw covariance units, then accumulates the pose covariance using the propagation in section 6.5. The resulting 3-by-3 x/y/yaw block is inserted in the ROS pose covariance at indices 0, 1, and 5. This includes possible off-diagonal terms; it is not simply three unrelated fixed error bars.
+
+From the EKF's perspective, the selected pose covariance describes uncertainty of the **accumulated odometry pose** being reported. It is not just the residual of the newest scan. Uncertainty carried from earlier movement still matters. A numerical R_z for a particular scan must be read from that scan's published message; the YAML alone cannot tell us every value used during the lap.
+
+### 7.8 How H chooses what can be compared
+
+Comparing an x position directly with a wheel speed makes no sense. H extracts the part of the predicted state that the incoming measurement describes. A compact teaching state makes the selection visible:
+
+$$
+\mathbf x_{\mathrm{small}}=[X,Y,\psi,v,r]^\mathsf T,\qquad
+H_L=\begin{bmatrix}1&0&0&0&0\\0&1&0&0&0\\0&0&1&0&0\end{bmatrix},\quad
+H_w=\begin{bmatrix}0&0&0&1&0\end{bmatrix},\quad
+H_g=\begin{bmatrix}0&0&0&0&1\end{bmatrix}.
+$$
+
+**Every symbol:** $\mathbf x_{\mathrm{small}}$ is an illustrative five-component column state, not the actual 15-component layout; X/Y are odom position in meters, psi is yaw in radians, v is forward speed in m/s, and r is yaw rate in rad/s; $H_L$, $H_w$, and $H_g$ select LiDAR pose, wheel speed, and gyro yaw rate respectively; zeros and ones are selection coefficients.
+
+**Read it this way:** Each sensor compares its report with the matching line of the notebook. LiDAR compares three quantities; wheels compare speed; the gyro compares turn rate. No measurement is averaged directly with a different physical quantity.
+
+**What the objects store and how they combine:** $H_L$ is 3-by-5 and returns the first three state components as a 3-by-1 predicted LiDAR measurement. $H_w$ and $H_g$ are each 1-by-5 and return one scalar state component. For instance, multiplying $H_w$ by the state gives $0X+0Y+0\psi+1v+0r=v$. In the actual 15-state layout, the corresponding selection columns are 1/2/6 for LiDAR, 7 for wheel-forward speed, and 12 for gyro yaw rate, counting from one. ROS coordinate preparation happens before this comparison. The external filter's 2-D handling can also add constrained zero out-of-plane variables, so these are the physical-sensor selections rather than a claim that every actual update has exactly these compact dimensions.
+
+The wheel input does not directly measure X or Y, but it can still correct them indirectly. If P says forward-speed error and position error are linked, the speed innovation contributes to position correction through K. Likewise, a heading observation can influence velocity or other state estimates through their cross-covariances. “Not directly measured” does not mean “can never change during this update.”
+
+### 7.9 Why R_z changes the weight: a complete scalar example
+
+Temporarily consider only forward speed, with H = 1. This makes the same Kalman equations readable without a large matrix:
+
+$$
+K=\frac{P^-}{P^-+R_z},\qquad
+\widehat v^+=\widehat v^-+K(z-\widehat v^-),\qquad
+P^+=(1-K)P^-.
+$$
+
+**Every symbol:** $\widehat v^-$ and $\widehat v^+$ are predicted/corrected speeds; z is one new speed measurement, all in m/s; $P^-$ and $P^+$ are predicted/corrected speed-error variances in (m/s)²; R_z is measurement-error variance in the same units; K is the scalar dimensionless gain. The covariance expression is the simplified scalar equivalent of the standard correction under the usual assumptions, not a replacement for the stable matrix implementation.
+
+**Read it this way:** The correction is the disagreement multiplied by how much the filter should listen to it. For this scalar case, the new value is also $(1-K)\widehat v^-+Kz$. Larger measurement noise means less movement toward z; larger prediction uncertainty means more movement toward z.
+
+**What the objects store and how they combine:** All matrices have reduced to single entries. $P^-+R_z$ is expected disagreement variance. Dividing prediction variance by that sum gives a gain between zero and one for nonnegative variances. Multiplying the speed disagreement by K gives the speed adjustment, and the last expression updates its remaining uncertainty. General matrix gain entries need not behave like simple percentage weights between zero and one.
+
+Suppose the prediction is **3.0 m/s**, its variance is **0.25 (m/s)²**, and the wheel report is **4.0 m/s**. The actual wheel-noise rule for that report assigns R_z = **1.44 (m/s)²**. The result is:
+
+1. Expected disagreement variance: 0.25 + 1.44 = **1.69**.
+2. Gain: 0.25 / 1.69 = approximately **0.1479**.
+3. Speed disagreement: 4.0 − 3.0 = **1.0 m/s**.
+4. Corrected speed: 3.0 + 0.1479 × 1.0 = approximately **3.1479 m/s**.
+5. Corrected variance: (1 − 0.1479) × 0.25 = approximately **0.2130 (m/s)²**.
+
+The report pulls the estimate upward, but does not replace it. These are illustrative prior values, not an extracted telemetry event. If a hypothetical more precise sensor reported the same 4 m/s with variance 0.0625, the same prior would give gain 0.8 and corrected speed 3.8 m/s. That second covariance is **not** what this publisher assigns to a 4 m/s wheel report; it demonstrates the effect of changing declared precision.
+
+### 7.10 How the same weighting works for a matrix
+
+Return to the correction equations in section 7.2. Their order is useful:
+
+1. **Predict the sensor report:** H selects the relevant predicted state components after frame preparation.
+2. **Find disagreement:** subtract that predicted report from measurement z to get innovation y. Heading disagreement must wrap around the angle boundary.
+3. **Predict disagreement uncertainty:** $HP^-H^\mathsf T$ gives uncertainty in the predicted sensor report; adding R_z gives S.
+4. **Find how state errors are linked to that report:** $P^-H^\mathsf T$ contains the relevant state/measurement error cross-covariances.
+5. **Calculate gain:** multiplication by $S^{-1}$ accounts for expected disagreement scale and correlations. It produces one correction coefficient for each state-component/measurement-component pair.
+6. **Apply correction:** Ky combines the measured disagreements into one correction per state component. Add it to the predicted state, then update P.
+
+R_z is normally a different-sized table for different input types. For the physical LiDAR pose input it contains the x/y/yaw covariance block; for forward wheel speed it effectively has one component; for gyro yaw rate it effectively has one component. The filter can process timestamped messages separately. It does not need to wait for one synchronized five-value packet or build one permanent table mixing every sensor on every update.
+
+For an illustrative LiDAR covariance, its rows would be `[variance(X), covariance(X,Y), covariance(X,yaw)]`, `[covariance(Y,X), variance(Y), covariance(Y,yaw)]`, and `[covariance(yaw,X), covariance(yaw,Y), variance(yaw)]`. Those are **error relationships**, not the measured X/Y/yaw values. Its shape matches the three measurement components, while P still describes uncertainty in the full state.
+
+If the off-diagonal entries matter, S inverse does more than divide every coordinate by its own variance. It accounts for combinations of disagreement that are expected to occur together. For example, if x and y errors are strongly linked, two agreeing position components are not necessarily two independent pieces of evidence. This is why a matrix formulation matters beyond a list of individual sensor weights.
+
+### 7.11 The configured process noise Q and why it also changes sensor influence
+
+Making R_z small is one way for a measurement to pull harder. Making the prediction less certain through Q is another. During prediction, F transports the existing uncertainty P; process noise adds uncertainty about motion the model cannot perfectly predict.
+
+The saved `process_noise_covariance` is diagonal. Its nontrivial planar entries are:
+
+| State quantity | Configured diagonal value |
+|---|---:|
+| X, Y position | 0.0001 each |
+| Yaw | 0.01 |
+| Forward and sideways velocity | 0.05 each |
+| Yaw rate | 10.0 |
+| Forward and sideways acceleration | 0.1 each |
+
+The remaining out-of-plane entries are 0.000001 each, and the configured off-diagonal entries are zero. This describes the archived configuration, not a claim that these values are uniquely optimal.
+
+The [upstream prediction implementation](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/src/ekf.cpp#L388) adds elapsed time multiplied by this configured Q table. Thus the $Q_k$ in the general equation in section 7.2 is a **per-step addition**, while the YAML table supplies the configured coefficients used to form that addition. Over a nominal 1/30 s step, the configured yaw-rate term contributes about 0.3333 to yaw-rate variance; the forward-speed term contributes about 0.001667 to forward-speed variance. Propagation of old uncertainty contributes too, so these additions alone are not the final P or the final gain.
+
+The comparatively large yaw-rate coefficient permits its predicted value to change substantially between observations. It is not a claim that the gyro's measurement variance is 10: the gyro supplies R_z = 0.04. Q and R_z concern different uncertainty sources. Because the state components have different units, “10 is bigger than 0.05” by itself is not a general ranking of physical accuracy across unrelated quantities.
+
+Even with diagonal configured Q, F and the correction steps can create off-diagonal P entries. Motion couples heading, position, and speed. The filter must retain those links to let a measurement of one quantity improve estimates of another.
+
+### 7.12 Timing, rejected inputs, and corrections to the past
+
+The nominal 30 Hz is the rate at which the filter is configured to produce estimates. It does not mean all three sensors supply a fresh report every 1/30 s. Measurements are timestamped and incorporated according to their times. `predict_to_current_time: true` asks for prediction to the current filter time, while `smooth_lagged_data: true` and `history_length: 0.5` provide a bounded history for delayed reports. The [upstream timing description](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/doc/state_estimation_nodes.rst#L203) explains that delayed measurements can cause replay from an earlier state.
+
+Imagine receiving a good location report that describes the car 0.2 s ago. It should correct the notebook at that earlier time and then replay subsequent motion, rather than pretending that old location is the car's present location. The history is bounded; it cannot repair arbitrarily old data. This also explains why differencing an old EKF output against a newly revised one can create fictitious motion, as discussed in section 7.3.
+
+The configured `sensor_timeout` is 0.25 s. A timeout can leave prediction without a new measurement correction; timeout does not create a zero-speed observation. An ordinary frontend scan rejection similarly does not publish a new accepted LiDAR pose. The frontend may carry its own accumulated pose forward using a motion prior with enlarged uncertainty, which affects the next accepted pose. This internal frontend prediction and the EKF's own prediction are separate calculations.
+
+The oversized scan-gap branch has the specific limitation already described in section 6.6. Gyro fusion also depends on recent LiDAR corroboration, so losing LiDAR can remove more than one source of correction. The wheel stream may still be usable if its own checks pass. A running predictor does not imply that all state directions remain well observed, and a published estimate alone does not establish that racing supervision should permit continued motion.
+
+### 7.13 Which checks reject data, and which merely reduce its influence?
+
+**Before fusion**, custom code checks timestamps, frames, finite values, encoder pairing, wheel plausibility, and supported wheel/scan agreement. Scan matching checks overlap, correspondence count, residual, conditioning, and plausible motion. Gyro forwarding has the independent recent-scan/agreement requirement. Failing these checks can prevent a report from reaching the EKF.
+
+**During fusion**, the masks select usable fields and their covariance controls influence. A large covariance generally softens a correction; it is not the same action as rejecting the measurement. A small covariance does not exempt a report from the preceding validity checks.
+
+The external filter supports innovation-based Mahalanobis rejection: judge a disagreement relative to S rather than merely judging its absolute magnitude. However, this archived YAML does not specify finite per-sensor rejection thresholds. The documented defaults are effectively unbounded, so do not credit this profile with an additional tightly tuned EKF outlier gate. The custom frontend gates remain important. See the [upstream threshold settings](https://raw.githubusercontent.com/cra-ros-pkg/robot_localization/humble-devel/doc/state_estimation_nodes.rst#L221).
+
+Covariance weighting cannot reliably remove a constant encoder-scale error or a gyro bias merely by treating them as random noise. The selected state does not include explicit encoder-scale or gyro-bias states. Calibration, validity checks, other observations, and model limitations still matter.
+
+### 7.14 Limits of the weighting model and where to inspect it
+
+The usual Kalman derivation assumes an appropriate motion/measurement model and suitably characterized noise. This implementation's sensor paths are not perfectly independent: wheels/gyro can seed scan matching, weak-geometry motion can depend on that seed, and accepted LiDAR turn rate gates gyro forwarding. Consecutive accumulated LiDAR poses also share their history. A normal per-message covariance does not encode every cross-sensor and cross-time dependency. Fusion is therefore a practical model-based estimate, not an automatic proof of statistically exact confidence.
+
+Repeated updates can add information, but repeatedly reusing dependent evidence as if independent can make confidence too optimistic. A larger sample count alone does not guarantee a better estimate. Likewise, averaging helps random variation more readily than a systematic calibration error. These are reasons to inspect both uncertainty numbers and the actual measurement-production chain.
+
+To inspect a particular update, collect the measurement timestamp, selected values and covariance, predicted state and P, elapsed time/process-noise contribution, innovation, and gain. Then ask: did the measurement pass the frontend checks; does its declared uncertainty match the visible geometry and sensor behavior; is the prediction already confident; and are we comparing quantities in the same frame at the same time? The archived YAML defines the configuration but is not a complete log of every intermediate R_z, P, or K used during the race.
+
+The primary local evidence is the [frozen EKF YAML](saved_profiles/track_2_12p1423s_20261029T041753Z/parameters/ekf_parameters.yaml), [frontend publisher](saved_profiles/track_2_12p1423s_20261029T041753Z/runtime/autodrive_roboracer/local_odometry_node.py), and [scan-fit covariance and pose accumulation](saved_profiles/track_2_12p1423s_20261029T041753Z/runtime/autodrive_roboracer/local_odometry.py). Upstream links above explain the ROS Humble implementation. The profile freezes this project's Python runtime and parameter files, not every external filter-library source revision or binary; the upstream branch is supporting implementation context rather than an assertion of a byte-for-byte archived external library.
 
 ## 8. SLAM and the original mapping pass
 

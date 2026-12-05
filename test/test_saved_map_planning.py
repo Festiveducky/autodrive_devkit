@@ -56,14 +56,33 @@ def test_saved_map_is_independent_of_recording_and_retains_direction_and_start(t
         describe_source(tmp_path, '../outside')
 
 
-@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time'])
+def test_saved_map_yaml_keeps_fingerprint_bytes_under_windows_newline_translation(tmp_path, monkeypatch):
+    import hashlib
+    source = source_map(tmp_path)
+    original_write = Path.write_text
+    def windows_write(path, data, *args, **kwargs):
+        if path.suffix == '.yaml':
+            path.write_bytes(data.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8'))
+            return len(data)
+        return original_write(path, data, *args, **kwargs)
+    monkeypatch.setattr(Path, 'write_text', windows_write)
+    saved = save_map(tmp_path, source)
+    metadata_file = Path(saved['map_file'])
+    raw = metadata_file.read_bytes()
+    assert b'\r' not in raw
+    image = metadata_file.parent/yaml.safe_load(raw)['image']
+    fingerprint = hashlib.sha256(raw+image.read_bytes()).hexdigest()
+    assert TrackMap.load(metadata_file).source_hash == fingerprint
+
+
+@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def test_all_generators_reuse_one_map_with_same_tuning_and_publish_separate_paths(tmp_path, mode):
     source = source_map(tmp_path)
     saved = save_map(tmp_path, source)
     tuning = dict(TUNING_DEFAULTS, safety_margin=.08, localization_margin=.12,
                   maximum_speed=5., maximum_turn_speed=1.5, lateral_acceleration=4., steering_rate=.8)
     row = generate_saved_map(tmp_path, saved['source'], tmp_path/'diagnostics'/('plan_'+mode), mode,
-                              tuning, planning_timeout=4., search_seconds=.001, progress_interval=.1)
+                              tuning, planning_timeout=15., search_seconds=.001, progress_interval=.1)
     records = list_generated(tmp_path, saved['source'])
     assert len(records) == 1 and records[0]['generator'] == mode
     assert list_generated(tmp_path, source)[0]['map_id'] == row['map_id']
@@ -72,7 +91,7 @@ def test_all_generators_reuse_one_map_with_same_tuning_and_publish_separate_path
     recovered = read_path_settings(tmp_path, route)
     assert recovered['tuning'] == tuning
     assert not recovered['missing']
-    assert recovered['planning_settings'] == dict(planning_timeout=4., search_seconds=.001, progress_interval=.1)
+    assert recovered['planning_settings'] == dict(planning_timeout=15., search_seconds=.001, progress_interval=.1)
     vehicle = stored_planning_config(route/'path.npz')
     assert asdict(vehicle) == asdict(planning_vehicle(tuning))
     assert load_validated_path(route/'path.npz', TrackMap.load(saved['map_file']), vehicle)
@@ -89,7 +108,7 @@ def test_all_generators_reuse_one_map_with_same_tuning_and_publish_separate_path
     assert not (tmp_path/'diagnostics/plan_original/bridge.pid').exists()
 
 
-@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time'])
+@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def test_turn_cap_default_preserves_existing_envelope_and_tuned_cap_limits_bends(mode):
     s = np.arange(100)*.1
     curvature = np.r_[np.zeros(40), np.full(30, .3), np.zeros(30)]
@@ -119,7 +138,7 @@ def test_seed_selection_retains_fastest_validated_candidate_instead_of_latest_cu
     assert report['validation']['valid']
 
 
-@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time'])
+@pytest.mark.parametrize('mode', ['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def test_shared_tuning_reaches_both_map_and_offline_commands(mode):
     tuning = dict(TUNING_DEFAULTS, maximum_speed=8., lateral_acceleration=4.)
     live = command('map', 'track_2', 3, '', '/tmp/live', mode, tuning=tuning)

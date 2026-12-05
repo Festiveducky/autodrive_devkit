@@ -15,6 +15,70 @@ from autodrive_roboracer.track_geometry import PeriodicPath
 
 
 class GeometricTests(unittest.TestCase):
+    def test_exit_preview_extends_only_for_unwinding_accelerating_bend(self):
+        config = MPCConfig(model_mode='kinematic')
+        for kind in ('exit', 'constant', 'reversal', 'braking'):
+            def at(s):
+                s = np.asarray(s)
+                k = .7-.5*s if kind != 'constant' else np.full_like(s, .7)
+                if kind == 'reversal':
+                    k = np.where(s > .7, -.4, k)
+                v = 2.+s if kind != 'braking' else 2.-.2*s
+                return np.stack((s, s*0), axis=-1), s*0, k, v
+            route = SimpleNamespace(at=at, project=lambda *args: (0., 0., 0.))
+            results = []
+            for gain in (0., .5):
+                tracker = GeometricTracker(route, config, exit_lookahead_gain=gain,
+                                           curvature_feedforward=True)
+                tracker.submit([.165, 0., 0., 1., 0., 0., 0.], [1., 0.],
+                               np.array([[0., 0., 0., 2., .7]]), 1)
+                results.append(tracker.poll())
+            if kind == 'exit':
+                self.assertGreater(results[1]['lookahead_m'], results[0]['lookahead_m'])
+                self.assertLessEqual(results[1]['lookahead_m'], 1.5*results[0]['lookahead_m'])
+            else:
+                self.assertEqual(results[1]['lookahead_m'], results[0]['lookahead_m'])
+            self.assertEqual(results[1]['command'][0], results[0]['command'][0])
+            self.assertEqual(results[1]['feedforward_curvature_1_m'],
+                             results[0]['feedforward_curvature_1_m'])
+
+    def test_curve_lookahead_strengthens_tight_turn_feedback_without_changing_gentle_turns(self):
+        for radius, speed in ((.8, 2.5), (20., 8.)):
+            route = RacingReference(circle(radius), SpeedLimits(maximum=8., friction=3.,
+                                    lateral_acceleration=20.))
+            config = MPCConfig(model_mode='kinematic', steering_rate=1.5)
+            trackers = [GeometricTracker(route, config, curvature_feedforward=True,
+                        curve_lookahead_angle=angle) for angle in (0., .8)]
+            point, yaw, k, _ = route.at(0.)
+            rear = point+np.array([.15, 0.])
+            state = np.r_[rear+config.lr*np.array([math.cos(yaw),math.sin(yaw)]),
+                          yaw,speed,0.,speed*k,math.atan(.33*k)]
+            refs = route.horizon(0.,15,.1,yaw)
+            results=[]
+            for tracker in trackers:
+                tracker.submit(state,[speed,math.atan(.33*k)],refs,1)
+                results.append(tracker.poll())
+            if radius < 1.:
+                self.assertLess(results[1]['lookahead_m'],results[0]['lookahead_m'])
+                self.assertGreater(abs(results[1]['steering_requested_rad']),
+                                   abs(results[0]['steering_requested_rad']))
+            else:
+                self.assertEqual(results[1]['lookahead_m'],results[0]['lookahead_m'])
+                self.assertEqual(results[1]['command'],results[0]['command'])
+
+    def test_completion_mode_keeps_projecting_after_heading_or_progress_deviation(self):
+        from autodrive_roboracer.racing_reference import PathProjectionError
+        route = self.make_tracker().route
+        point, heading, _, _ = route.at(5.)
+        with self.assertRaises(PathProjectionError):
+            route.project(point, heading+math.pi, previous=0.)
+        original_profile = route.velocity.tobytes()
+        route.race_completion_mode = True
+        progress, error, _ = route.project(point, heading+math.pi, previous=0.)
+        self.assertAlmostEqual(progress, 5., delta=.1)
+        self.assertLess(error, .1)
+        self.assertEqual(route.velocity.tobytes(), original_profile)
+
     def test_trust_profile_uses_exact_reference_while_retaining_steering_limits(self):
         tracker = self.make_tracker(speed=3.)
         tracker.trust_speed_profile = True

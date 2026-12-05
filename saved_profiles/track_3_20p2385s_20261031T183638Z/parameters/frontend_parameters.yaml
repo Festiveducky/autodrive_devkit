@@ -1,0 +1,10 @@
+local_odometry_node:
+  ros__parameters:
+    allow_partial_geometry: true
+    encoder_calibration_file: ''
+    max_speed: 12.0
+    meters_per_encoder_unit: 0.059
+    output_dir: /home/autodrive_devkit/src/autodrive_devkit/diagnostics/launcher_run-generated_20261031T183522_503222Z/odometry
+    refine_encoder_scale: false
+    use_imu_speed_observer: true
+    use_sim_time: true

@@ -23,8 +23,12 @@ WRAPPER = BASE+'/scripts/racing_control.sh'
 ARCHIVE_SHA = '1a69a6db1473e4c2cabe34e3fd38186fcde3f5bacf00e5e9fcfa0b6b43263303'
 GENERATORS = {'Original (minimum curvature + lap time)': 'original',
               'Straight-line sprint': 'straight_sprint',
-              'Minimum lap time (multistart)': 'minimum_time'}
-TIMEOUT_DEFAULTS = dict(mapping_timeout=300., planning_timeout=240., search_seconds=180.,
+              'Minimum lap time (multistart)': 'minimum_time',
+              'Nonlinear optimal control (periodic lap)': 'nonlinear_ocp'}
+MAPPING_MODES = {'Wall follower (right wall)': 'wall_follow',
+                 'Follow the gap (no straight preference)': 'follow_gap',
+                 'SLAM explorer (experimental)': 'slam_explorer'}
+TIMEOUT_DEFAULTS = dict(mapping_timeout=300., planning_timeout=900., search_seconds=600.,
                         progress_interval=10.)
 
 
@@ -106,20 +110,26 @@ def prepare(mapping, log):
 
 def execute(action, track='track_2', preset='13p26s_20261027', laps=3, log=print,
             cancelled=None, generator='original', timeouts=None, map_source='', tuning=None,
-            generated_path=''):
+            generated_path='', mapping_mode='wall_follow', calibration_speed=3.):
     if generator not in GENERATORS.values():
         raise ValueError('Unknown path generator')
+    if mapping_mode not in MAPPING_MODES.values():
+        raise ValueError('Unknown mapping controller')
     settings = validate_timeouts(timeouts or TIMEOUT_DEFAULTS)
     tuning = validate_tuning(tuning)
-    if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
+    if action in ('map', 'run', 'run-generated', 'plan', 'save-map', 'calibrate'):
         prepare(action == 'map', log)
         if cancelled is not None and cancelled.is_set():
             log('Start cancelled during setup; no driving stack was launched.')
             return
     args = docker('exec', '-i', CONTAINER, 'bash', WRAPPER, action)
-    if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
+    if action in ('map', 'run', 'run-generated', 'plan', 'save-map', 'calibrate'):
         args += ['--track', track, '--preset', preset, '--laps', str(laps)]
         args += ['--generator', generator]
+        if action == 'map':
+            args += ['--mapping-mode', mapping_mode]
+        if action == 'calibrate':
+            args += ['--calibration-speed', str(calibration_speed)]
         args += ['--map-source', map_source, '--tuning-json', json.dumps(tuning)]
         if action == 'run-generated':
             args += ['--generated-path', generated_path]
@@ -142,6 +152,8 @@ class RacingWindow:
         self.preset = tk.StringVar()
         self.laps = tk.IntVar(value=3)
         self.generator = tk.StringVar(value=next(iter(GENERATORS)))
+        self.mapping_mode = tk.StringVar(value=next(iter(MAPPING_MODES)))
+        self.calibration_speed = tk.DoubleVar(value=3.)
         self.timeout_settings = dict(TIMEOUT_DEFAULTS)
         self.tuning_settings = dict(TUNING_DEFAULTS)
         settings_file = ROOT/'diagnostics/gui_settings.json'
@@ -150,6 +162,10 @@ class RacingWindow:
                 saved_settings = json.loads(settings_file.read_text(encoding='utf-8'))
                 self.timeout_settings = validate_timeouts({**TIMEOUT_DEFAULTS, **saved_settings})
                 self.tuning_settings = validate_tuning(saved_settings.get('tuning'))
+                restored_mapping = next((label for label, value in MAPPING_MODES.items()
+                                         if value == saved_settings.get('mapping_mode')), None)
+                if restored_mapping:
+                    self.mapping_mode.set(restored_mapping)
                 restored_generator = next((label for label, value in GENERATORS.items()
                                            if value == saved_settings.get('generator')), None)
                 if restored_generator:
@@ -174,12 +190,27 @@ class RacingWindow:
         self.presets.grid(row=3, column=0, columnspan=3, sticky='ew', pady=4)
         ttk.Label(frame, text='Laps (0 = continuous)').grid(row=4, column=0, sticky='w')
         ttk.Spinbox(frame, from_=0, to=100, textvariable=self.laps, width=6).grid(row=4, column=1)
+        mapping_controls = ttk.Frame(frame)
+        mapping_controls.grid(row=4, column=2, sticky='ew')
+        ttk.Label(mapping_controls, text='Mapping driver').pack(side='left')
+        self.mapping_modes = ttk.Combobox(mapping_controls, textvariable=self.mapping_mode,
+                                         state='readonly', values=list(MAPPING_MODES), width=38)
+        self.mapping_modes.pack(side='left', fill='x', expand=True, padx=(6, 0))
+        self.mapping_modes.bind('<<ComboboxSelected>>', lambda e: self.save_mapping_mode())
         self.map_button = ttk.Button(frame, text='Map and race', command=lambda: self.start('map'))
         self.map_button.grid(row=5, column=0, pady=10, sticky='ew')
         self.run_button = ttk.Button(frame, text='Run saved', command=lambda: self.start('run'))
         self.run_button.grid(row=5, column=1, pady=10, sticky='ew')
         ttk.Button(frame, text='Stop', command=self.stop).grid(row=5, column=2, sticky='ew')
-        ttk.Button(frame, text='Refresh saved laps', command=self.refresh).grid(row=6, column=0)
+        utility_actions = ttk.Frame(frame)
+        utility_actions.grid(row=6, column=0, sticky='ew')
+        ttk.Button(utility_actions, text='Refresh saved laps', command=self.refresh).pack(side='left')
+        self.calibration_button = ttk.Button(utility_actions, text='Calibrate 3 m/s',
+                                             command=lambda: self.start_calibration(3.))
+        self.calibration_button.pack(side='left', padx=(6, 0))
+        self.calibration4_button = ttk.Button(utility_actions, text='Calibrate 4 m/s',
+                                              command=lambda: self.start_calibration(4.))
+        self.calibration4_button.pack(side='left', padx=(6, 0))
         self.move_button = ttk.Button(frame, text='Move saved…', command=self.move_saved)
         self.move_button.grid(row=6, column=1, sticky='ew')
         self.delete_button = ttk.Button(frame, text='Delete saved…', command=self.delete_saved)
@@ -269,6 +300,15 @@ class RacingWindow:
         self.tracks.bind('<Return>', lambda e: self.refresh())
         self.refresh()
         self.poll()
+
+    def save_mapping_mode(self):
+        settings_file = ROOT/'diagnostics/gui_settings.json'
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
+        saved = json.loads(settings_file.read_text(encoding='utf-8')) if settings_file.exists() else {}
+        saved['mapping_mode'] = MAPPING_MODES[self.mapping_mode.get()]
+        temporary = settings_file.with_suffix('.tmp')
+        temporary.write_text(json.dumps(saved, indent=2)+'\n', encoding='utf-8')
+        temporary.replace(settings_file)
 
     def refresh(self):
         self.records = {}
@@ -395,7 +435,8 @@ class RacingWindow:
         settings_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = settings_file.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(settings, tuning=tuning,
-                                             generator=GENERATORS[self.generator.get()]), indent=2)+'\n', encoding='utf-8')
+                                             generator=GENERATORS[self.generator.get()],
+                                             mapping_mode=MAPPING_MODES[self.mapping_mode.get()], calibration_speed=self.calibration_speed.get()), indent=2)+'\n', encoding='utf-8')
         temporary.replace(settings_file)
         message = 'Loaded tuning from '+snapshot['name']+'. Adjust values, then Generate path from map.'
         if snapshot['missing']:
@@ -602,20 +643,29 @@ class RacingWindow:
             messagebox.showerror('Delete saved path', str(exc), parent=self.root)
 
     def worker(self, action, track, preset, laps, generator='original', timeouts=None,
-               map_source='', tuning=None, generated_path=''):
+               map_source='', tuning=None, generated_path='', mapping_mode='wall_follow', calibration_speed=3.):
         try:
             execute(action, track, preset, laps, self.messages.put, self.cancelled, generator, timeouts,
-                    map_source, tuning, generated_path)
+                    map_source, tuning, generated_path, mapping_mode, calibration_speed)
         except Exception as exc:
             self.messages.put('ERROR: '+str(exc))
         finally:
-            if action in ('map', 'run', 'run-generated', 'plan', 'save-map'):
+            if action in ('map', 'run', 'run-generated', 'plan', 'save-map', 'calibrate'):
                 self.messages.put(None)
+
+    def start_calibration(self, speed):
+        if self.busy:
+            return
+        self.calibration_speed.set(speed)
+        self.start('calibrate')
 
     def start(self, action):
         if self.busy:
             return
         try:
+            calibration_speed = float(self.calibration_speed.get())
+            if calibration_speed not in (3., 4.):
+                raise ValueError('Select a 3 or 4 m/s calibration.')
             laps = self.laps.get()
             if laps < 0:
                 raise ValueError('Laps must be nonnegative')
@@ -646,12 +696,14 @@ class RacingWindow:
             settings_file.parent.mkdir(parents=True, exist_ok=True)
             temporary = settings_file.with_suffix('.tmp')
             temporary.write_text(json.dumps(dict(settings, tuning=tuning,
-                                                 generator=GENERATORS[self.generator.get()]), indent=2)+'\n', encoding='utf-8')
+                                                 generator=GENERATORS[self.generator.get()],
+                                                 mapping_mode=MAPPING_MODES[self.mapping_mode.get()], calibration_speed=self.calibration_speed.get()), indent=2)+'\n', encoding='utf-8')
             temporary.replace(settings_file)
         except Exception as exc:
             self.messages.put(str(exc))
             return
         self.busy = True
+        self.mapping_modes.configure(state='disabled')
         self.timeout_settings = settings
         self.best_summary.set('Waiting for planning…')
         self.path_canvas.delete('all')
@@ -659,6 +711,8 @@ class RacingWindow:
             self.preview_tabs.select(self.path_preview_tab)
         self.cancelled.clear()
         self.map_button.state(['disabled'])
+        self.calibration_button.state(['disabled'])
+        self.calibration4_button.state(['disabled'])
         self.run_button.state(['disabled'])
         self.move_button.state(['disabled'])
         self.delete_button.state(['disabled'])
@@ -668,12 +722,17 @@ class RacingWindow:
         self.delete_generated_button.state(['disabled'])
         self.suggest_button.state(['disabled'])
         generator = GENERATORS[self.generator.get()]
-        self.messages.put(('Path generator: '+self.generator.get()) if action in ('map', 'plan')
+        if action == 'map':
+            self.messages.put('Mapping driver: '+self.mapping_mode.get())
+        self.messages.put('Calibration: position on a long straight, select Autonomous, then Connect. '
+                          f'One bounded {calibration_speed:g} m/s pulse followed by zero-throttle coasting; files save automatically.'
+                          if action == 'calibrate' else ('Path generator: '+self.generator.get()) if action in ('map', 'plan')
                           else 'Saving selected map.' if action == 'save-map'
                           else 'Running generated path with its recorded settings; faster clean laps will be saved as verified laps.'
                           if action == 'run-generated' else 'Replaying the saved path and controller.')
         threading.Thread(target=self.worker, args=(action, track, preset, laps, generator, settings),
-                         kwargs=dict(map_source=map_source, tuning=tuning, generated_path=generated_path),
+                         kwargs=dict(map_source=map_source, tuning=tuning, generated_path=generated_path,
+                                     mapping_mode=MAPPING_MODES[self.mapping_mode.get()], calibration_speed=calibration_speed),
                          daemon=True).start()
 
     def stop(self):
@@ -713,7 +772,10 @@ class RacingWindow:
                     pass
             if message is None:
                 self.busy = False
+                self.mapping_modes.configure(state='readonly')
                 self.map_button.state(['!disabled'])
+                self.calibration_button.state(['!disabled'])
+                self.calibration4_button.state(['!disabled'])
                 self.run_button.state(['!disabled'])
                 self.refresh()
                 message = 'Run finished. Saved-lap list refreshed.'
@@ -747,7 +809,8 @@ class RacingWindow:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--cli', choices=['map', 'run', 'run-generated', 'plan', 'save-map', 'stop', 'status', 'list'])
+    parser.add_argument('--cli', choices=['map', 'run', 'run-generated', 'plan', 'save-map', 'calibrate', 'stop', 'status', 'list'])
+    parser.add_argument('--calibration-speed', type=float, choices=(3., 4.), default=3.)
     parser.add_argument('--generated-path', default='')
     parser.add_argument('--map-source', default='')
     parser.add_argument('--tuning-json', default='{}')
@@ -756,6 +819,7 @@ def main():
     parser.add_argument('--laps', type=int, default=3)
     for key, value in TIMEOUT_DEFAULTS.items():
         parser.add_argument('--'+key.replace('_', '-'), type=float, default=value)
+    parser.add_argument('--mapping-mode', choices=list(MAPPING_MODES.values()), default='wall_follow')
     parser.add_argument('--generator', choices=list(GENERATORS.values()), default='original')
     args = parser.parse_args()
     if args.cli:
@@ -767,7 +831,8 @@ def main():
             execute(args.cli, args.track, args.preset, args.laps, generator=args.generator,
                     timeouts={key: getattr(args, key) for key in TIMEOUT_DEFAULTS},
                     map_source=args.map_source, tuning=json.loads(args.tuning_json),
-                    generated_path=args.generated_path)
+                    generated_path=args.generated_path, mapping_mode=args.mapping_mode,
+                    calibration_speed=args.calibration_speed)
         return
     import tkinter as tk
     root = tk.Tk()

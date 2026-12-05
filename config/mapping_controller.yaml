@@ -1,5 +1,7 @@
 mapping_controller:
   ros__parameters:
+    # GUI Mapping driver: wall_follow, follow_gap, or slam_explorer.
+    mapping_mode: wall_follow
     target_speed: 1.5
     max_throttle: 0.30
     kp: 0.06

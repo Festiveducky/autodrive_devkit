@@ -47,6 +47,7 @@ def controller_seed_scorer(filename, strategy):
                                  lateral_acceleration=p['lateral_acceleration'],
                                  acceleration=p['acceleration'], deceleration=p['coast_deceleration'],
                                  steering_rate=p['steering_rate'], wheelbase=p['lf']+p['lr'],
+                                 steering_rate_fraction=p.get('planning_steering_rate_fraction', 1.),
                                  maximum_turn_speed=p.get('maximum_turn_speed'),
                                  strategy=strategy)
         return timed_path(path, limits)[0]

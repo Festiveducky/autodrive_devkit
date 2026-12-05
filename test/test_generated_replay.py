@@ -17,14 +17,14 @@ from autodrive_roboracer.preset_replay import validate_envelope
 from test_saved_map_planning import source_map
 
 
-@pytest.fixture(scope='module', params=['original', 'straight_sprint', 'minimum_time'])
+@pytest.fixture(scope='module', params=['original', 'straight_sprint', 'minimum_time', 'nonlinear_ocp'])
 def generated(request, tmp_path_factory):
     base = tmp_path_factory.mktemp('generated_'+request.param)
     source = source_map(base)
     (base/'config/encoder_calibration.json').write_text(json.dumps(dict(meters_per_encoder_unit=.059)))
     tuning = dict(TUNING_DEFAULTS, maximum_speed=5., maximum_turn_speed=2., safety_margin=.08)
     generate_saved_map(base, source, base/'diagnostics/planning', request.param, tuning,
-                       planning_timeout=4., search_seconds=.001, progress_interval=.1)
+                       planning_timeout=15., search_seconds=.001, progress_interval=.1)
     record = next((base/'generated_paths').glob('*/*/generation.json'))
     return base, record.parent.relative_to(base).as_posix()
 
@@ -60,6 +60,25 @@ def test_tampered_speed_profile_is_rejected_before_starting_a_driver(generated):
     np.savez_compressed(file, **data)
     with pytest.raises(ValueError, match='speed profile'):
         load_generated(base, target.relative_to(base).as_posix(), 'track_2')
+    (target/'generation.json').unlink()
+
+
+@pytest.mark.parametrize('change,accepted', [(1e-12, True), (1e-6, False), (float('nan'), False)])
+def test_portable_profile_roundoff_is_bounded(generated, change, accepted, tmp_path):
+    base, source = generated
+    target = (base/source).with_name('roundoff_'+tmp_path.name)
+    shutil.copytree(base/source, target)
+    file = target/'speed_profile.npz'
+    with np.load(file) as original:
+        data = {key: original[key] for key in original.files}
+    data['velocity'] = data['velocity'].copy()
+    data['velocity'][0] += change
+    np.savez_compressed(file, **data)
+    if accepted:
+        load_generated(base, target.relative_to(base).as_posix(), 'track_2')
+    else:
+        with pytest.raises(ValueError, match='speed profile'):
+            load_generated(base, target.relative_to(base).as_posix(), 'track_2')
     (target/'generation.json').unlink()
 
 

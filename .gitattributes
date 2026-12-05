@@ -1,0 +1,3 @@
+# Map fingerprints include YAML bytes. Keep them identical on Windows/Linux.
+/saved_maps/**/*.yaml text eol=lf
+/saved_maps/**/*.yml text eol=lf
